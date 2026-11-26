@@ -193,7 +193,10 @@
         "square": "Square",
         "custom": "Custom"
       },
-      "moreOptions": "More options"
+      "moreOptions": "More options",
+      "harmonySaturationTitle": "Node saturation",
+      "harmonyAffected": "Adjustment strength",
+      "harmonyUnaffected": "No adjustment"
     },
     "curves": {
       "channelTitle": "{{channel}} Channel",

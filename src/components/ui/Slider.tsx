@@ -110,12 +110,12 @@ const Slider = ({
   const maxPosition = scale.toPosition(max);
   const getPositionFraction = (val: number) => getFraction(scale.toPosition(val), minPosition, maxPosition);
 
-  const fillPercentage = getPositionFraction(displayValue) * 100;
+  const fillPercentage = Math.max(0, Math.min(1, getPositionFraction(displayValue))) * 100;
   const originPercentage = useMemo(() => {
     if (fillOrigin === 'min') {
       return 0;
     }
-    return getFraction(scale.toPosition(defaultValue), minPosition, maxPosition) * 100;
+    return Math.max(0, Math.min(1, getFraction(scale.toPosition(defaultValue), minPosition, maxPosition))) * 100;
   }, [fillOrigin, defaultValue, scale, minPosition, maxPosition]);
 
   const stepStr = String(step);

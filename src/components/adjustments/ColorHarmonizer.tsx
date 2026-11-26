@@ -1,3 +1,5 @@
+import { useEffect, useRef } from 'react';
+import type { KeyboardEvent, PointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import Dropdown from '../ui/Dropdown';
 import Slider from '../ui/Slider';
@@ -6,6 +8,8 @@ import {
   buildHarmonyMesh,
   createHarmonizer,
   harmonyNodes,
+  harmonyGuideWidths,
+  moveHarmonyNode,
   type HarmonizerState,
   type HarmonyRule,
 } from '../../utils/colorHarmonizer';
@@ -19,6 +23,16 @@ import { useEditorStore } from '../../store/useEditorStore';
 
 const EMPTY_POINTS: [number, number, number][] = [];
 
+function hueColor(hue: number): string {
+  const angle = (hue * Math.PI) / 180;
+  const { rgb } = warperCoordinatesToGamutMappedWorkingRgb(RAPIDRAW_DISPLAY_SRGB_D65, OKLAB_COLOR_SPACE, [
+    0.7,
+    0.14 * Math.cos(angle),
+    0.14 * Math.sin(angle),
+  ]);
+  return `rgb(${rgb.map((c) => Math.round(Math.max(0, Math.min(1, c)) * 255)).join(' ')})`;
+}
+
 interface Props {
   adjustments: Adjustments;
   setAdjustments(value: Partial<Adjustments> | ((previous: Adjustments) => Adjustments)): void;
@@ -29,6 +43,70 @@ export default function ColorHarmonizer({ adjustments, setAdjustments, onDragSta
   const state = adjustments.colorWarper.harmonizer ?? createHarmonizer();
   const points = useEditorStore((s) => s.colorWarperDistribution?.points ?? EMPTY_POINTS);
   const nodes = harmonyNodes(state);
+  const guideWidths = harmonyGuideWidths(state);
+  const drag = useRef<{ pointerId: number; index: number; startHue: number; startAngle: number } | null>(null);
+  const draggingCallback = useRef(onDragStateChange);
+  draggingCallback.current = onDragStateChange;
+  useEffect(
+    () => () => {
+      if (drag.current) draggingCallback.current?.(false);
+    },
+    [],
+  );
+
+  const applyNodeHue = (index: number, hue: number) => {
+    setAdjustments((previous) => {
+      const current = previous.colorWarper.harmonizer ?? createHarmonizer();
+      const next = moveHarmonyNode(current, index, hue);
+      if (next === current) return previous;
+      next.polar = buildHarmonyMesh(next);
+      return { ...previous, colorWarper: { ...previous.colorWarper, harmonizer: next } };
+    });
+  };
+  const pointerHue = (event: PointerEvent<SVGCircleElement>) => {
+    const svg = event.currentTarget.ownerSVGElement;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    const dx = event.clientX - (rect.left + rect.width / 2);
+    const dy = rect.top + rect.height / 2 - event.clientY;
+    if (Math.hypot(dx, dy) < 2) return null;
+    return (Math.atan2(dy, dx) * 180) / Math.PI;
+  };
+  const beginDrag = (event: PointerEvent<SVGCircleElement>, index: number) => {
+    if (event.button !== 0 || drag.current) return;
+    const angle = pointerHue(event);
+    if (angle === null) return;
+    event.preventDefault();
+    event.currentTarget.focus();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { pointerId: event.pointerId, index, startHue: nodes[index], startAngle: angle };
+    onDragStateChange?.(true);
+  };
+  const moveDrag = (event: PointerEvent<SVGCircleElement>) => {
+    const active = drag.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    const angle = pointerHue(event);
+    if (angle === null) return;
+    const delta = ((angle - active.startAngle + 540) % 360) - 180;
+    const hue = active.startHue + delta;
+    applyNodeHue(active.index, event.shiftKey ? Math.round(hue * 10) / 10 : Math.round(hue));
+  };
+  const finishDrag = (event: PointerEvent<SVGCircleElement>) => {
+    if (drag.current?.pointerId !== event.pointerId) return;
+    drag.current = null;
+    onDragStateChange?.(false);
+  };
+  const handleKey = (event: KeyboardEvent<SVGCircleElement>, index: number) => {
+    const direction =
+      event.key === 'ArrowRight' || event.key === 'ArrowUp'
+        ? 1
+        : event.key === 'ArrowLeft' || event.key === 'ArrowDown'
+          ? -1
+          : 0;
+    if (!direction) return;
+    event.preventDefault();
+    applyNodeHue(index, nodes[index] + direction * (event.shiftKey ? 10 : 1));
+  };
   const update = (change: Partial<HarmonizerState>) => {
     setAdjustments((previous) => {
       const next = { ...(previous.colorWarper.harmonizer ?? createHarmonizer()), ...change };
@@ -45,6 +123,7 @@ export default function ColorHarmonizer({ adjustments, setAdjustments, onDragSta
     step: number,
     value: number,
     suffix = '',
+    defaultValue = 0,
   ) => (
     <Slider
       label={label}
@@ -53,16 +132,17 @@ export default function ColorHarmonizer({ adjustments, setAdjustments, onDragSta
       step={step}
       value={value}
       suffix={suffix}
+      defaultValue={defaultValue}
       onDragStateChange={onDragStateChange}
       onChange={(e) => update({ [key]: Number(e.target.value) })}
     />
   );
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex w-full min-w-0 flex-col gap-3">
       <svg
         viewBox="0 0 240 240"
-        className="w-full max-w-[280px] self-center rounded-md bg-bg-primary border border-border-color"
-        role="img"
+        className="w-full max-w-[280px] self-center rounded-md bg-bg-primary border border-border-color touch-none select-none"
+        role="group"
         aria-label={t('adjustments.colorWarper.harmonyPlot')}
       >
         {[30, 60, 90].map((r) => (
@@ -71,8 +151,8 @@ export default function ColorHarmonizer({ adjustments, setAdjustments, onDragSta
         {points.slice(0, 8192).map(([l, a, b], i) => (
           <circle
             key={i}
-            cx={120 + a * 225}
-            cy={120 - b * 225}
+            cx={120 + a * (95 / state.polar.chromaLimit)}
+            cy={120 - b * (95 / state.polar.chromaLimit)}
             r="0.8"
             fill="currentColor"
             opacity={0.18 + Math.min(0.35, l * 0.35)}
@@ -80,28 +160,67 @@ export default function ColorHarmonizer({ adjustments, setAdjustments, onDragSta
         ))}
         {nodes.map((node, i) => {
           const angle = (node * Math.PI) / 180;
-          const { rgb } = warperCoordinatesToGamutMappedWorkingRgb(RAPIDRAW_DISPLAY_SRGB_D65, OKLAB_COLOR_SPACE, [
-            0.7,
-            0.14 * Math.cos(angle),
-            0.14 * Math.sin(angle),
-          ]);
-          const color = `rgb(${rgb.map((c) => Math.round(Math.max(0, Math.min(1, c)) * 255)).join(' ')})`;
+          const [before, after] = guideWidths[i];
+          const startAngle = ((node - before) * Math.PI) / 180;
+          const endAngle = ((node + after) * Math.PI) / 180;
+          const startX = 120 + Math.cos(startAngle) * 95;
+          const startY = 120 - Math.sin(startAngle) * 95;
+          const endX = 120 + Math.cos(endAngle) * 95;
+          const endY = 120 - Math.sin(endAngle) * 95;
+          const largeArc = before + after > 180 ? 1 : 0;
           return (
             <g key={i}>
-              <line
-                x1="120"
-                y1="120"
-                x2={120 + Math.cos(angle) * 95}
-                y2={120 - Math.sin(angle) * 95}
-                stroke="currentColor"
-                opacity="0.65"
+              {before + after >= 359.999 ? (
+                <circle
+                  cx="120"
+                  cy="120"
+                  r="95"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="0.8"
+                  opacity="0.75"
+                  pointerEvents="none"
+                />
+              ) : (
+                <path
+                  d={`M 120 120 L ${startX} ${startY} A 95 95 0 ${largeArc} 0 ${endX} ${endY} Z`}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="0.8"
+                  opacity="0.75"
+                  pointerEvents="none"
+                />
+              )}
+              <circle
+                cx={120 + Math.cos(angle) * 95}
+                cy={120 - Math.sin(angle) * 95}
+                r="11"
+                fill="transparent"
+                stroke="transparent"
+                strokeWidth="1.5"
+                className="cursor-grab active:cursor-grabbing focus:outline-none focus:stroke-accent"
+                role="slider"
+                tabIndex={0}
+                aria-label={t('adjustments.colorWarper.harmonyNode', { number: i + 1 })}
+                aria-valuemin={0}
+                aria-valuemax={360}
+                aria-valuenow={Math.round(node)}
+                aria-valuetext={`${Math.round(node)}°`}
+                onPointerDown={(event) => beginDrag(event, i)}
+                onPointerMove={moveDrag}
+                onPointerUp={finishDrag}
+                onPointerCancel={finishDrag}
+                onLostPointerCapture={finishDrag}
+                onKeyDown={(event) => handleKey(event, i)}
               />
               <circle
                 cx={120 + Math.cos(angle) * 95}
                 cy={120 - Math.sin(angle) * 95}
                 r="5"
-                fill={color}
+                fill={hueColor(node)}
                 stroke="currentColor"
+                strokeWidth="1.5"
+                pointerEvents="none"
               />
             </g>
           );
@@ -127,7 +246,7 @@ export default function ColorHarmonizer({ adjustments, setAdjustments, onDragSta
       />
       {state.rule === 'custom' ? (
         <>
-          {slider('count', t('adjustments.colorWarper.harmonyCount'), 2, 4, 1, state.count)}
+          {slider('count', t('adjustments.colorWarper.harmonyCount'), 2, 4, 1, state.count, '', 4)}
           {nodes.map((hue, i) => (
             <Slider
               key={i}
@@ -147,32 +266,40 @@ export default function ColorHarmonizer({ adjustments, setAdjustments, onDragSta
           ))}
         </>
       ) : (
-        slider('anchor', t('adjustments.colorWarper.harmonyAnchor'), 0, 360, 1, state.anchor, '°')
+        slider('anchor', t('adjustments.colorWarper.harmonyAnchor'), 0, 360, 1, state.anchor, '°', 30)
       )}
       {slider('strength', t('adjustments.colorWarper.harmonyStrength'), 0, 1, 0.01, state.strength)}
+      {slider('width', t('adjustments.colorWarper.harmonyWidth'), 0.25, 4, 0.05, state.width, '', 1)}
+      {slider('protection', t('adjustments.colorWarper.harmonyProtection'), 0, 1, 0.01, state.protection, '', 0.5)}
       <details className="group border-t border-border-color pt-2">
         <summary className="cursor-pointer text-xs text-text-secondary hover:text-text-primary">
-          {t('adjustments.colorWarper.moreOptions')}
+          {t('adjustments.colorWarper.harmonySaturationTitle')}
         </summary>
-        <div className="flex flex-col gap-3 pt-3">
-          {slider('width', t('adjustments.colorWarper.harmonyWidth'), 0.25, 4, 0.05, state.width)}
-          {slider('protection', t('adjustments.colorWarper.harmonyProtection'), 0, 1, 0.01, state.protection)}
-          {nodes.map((_, i) => (
-            <Slider
-              key={i}
-              label={t('adjustments.colorWarper.harmonySaturation', { number: i + 1 })}
-              min={0}
-              max={2}
-              step={0.01}
-              value={state.saturations[i]}
-              defaultValue={1}
-              onDragStateChange={onDragStateChange}
-              onChange={(e) => {
-                const saturations = [...state.saturations];
-                saturations[i] = Number(e.target.value);
-                update({ saturations });
-              }}
-            />
+        <div className="flex min-w-0 flex-col gap-3 pt-3">
+          {nodes.map((node, i) => (
+            <div key={i} className="flex min-w-0 items-center gap-2">
+              <span
+                aria-hidden="true"
+                className="h-3 w-3 shrink-0 rounded-full"
+                style={{ backgroundColor: hueColor(node) }}
+              />
+              <div className="min-w-0 flex-1">
+                <Slider
+                  label={t('adjustments.colorWarper.harmonySaturation', { number: i + 1 })}
+                  min={0}
+                  max={2}
+                  step={0.01}
+                  value={state.saturations[i]}
+                  defaultValue={1}
+                  onDragStateChange={onDragStateChange}
+                  onChange={(e) => {
+                    const saturations = [...state.saturations];
+                    saturations[i] = Number(e.target.value);
+                    update({ saturations });
+                  }}
+                />
+              </div>
+            </div>
           ))}
           <p className="text-xs text-text-secondary">{t('adjustments.colorWarper.harmonyHelp')}</p>
         </div>

@@ -28,6 +28,37 @@ export const harmonyNodes = (s: HarmonizerState): number[] =>
   (s.rule === 'custom' ? s.customHues.slice(0, s.count) : HARMONY_RULES[s.rule].map((d) => s.anchor + d)).map(
     (d) => ((d % 360) + 360) % 360,
   );
+/** Move a palette node in degrees. Presets rotate as a unit; custom nodes move independently. */
+export function moveHarmonyNode(state: HarmonizerState, index: number, hue: number): HarmonizerState {
+  const normalizedHue = ((hue % 360) + 360) % 360;
+  if (state.rule === 'custom') {
+    if (index < 0 || index >= state.count) return state;
+    const customHues = [...state.customHues];
+    customHues[index] = normalizedHue;
+    return { ...state, customHues };
+  }
+  const offsets = HARMONY_RULES[state.rule] as readonly number[];
+  if (index < 0 || index >= offsets.length) return state;
+  return { ...state, anchor: (((normalizedHue - offsets[index]) % 360) + 360) % 360 };
+}
+
+/** Guide spans one Gaussian standard deviation, limited to a node's nearest-hue region. */
+export function harmonyGuideWidths(state: HarmonizerState): [number, number][] {
+  const nodes = harmonyNodes(state);
+  const sigma = Math.min(180, (180 / nodes.length) * state.width);
+  return nodes.map((node, i) => {
+    let before = 360,
+      after = 360;
+    nodes.forEach((other, j) => {
+      if (i === j) return;
+      const distance = (((other - node) % 360) + 360) % 360;
+      after = Math.min(after, distance);
+      before = Math.min(before, (360 - distance) % 360);
+    });
+    return [Math.min(sigma, before / 2), Math.min(sigma, after / 2)];
+  });
+}
+
 export function buildHarmonyMesh(s: HarmonizerState): PolarWarperState {
   const p = createPolarWarper(24, 12, 0.4);
   const nodes = harmonyNodes(s).map((d) => (d * Math.PI) / 180);

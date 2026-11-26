@@ -427,6 +427,69 @@ export default function PolarColorWarper({ adjustments, setAdjustments, onDragSt
 
   return (
     <div className="flex flex-col gap-3">
+      <div className="grid grid-cols-3 gap-2">
+        {(
+          [
+            ['spokes', polar.spokes, POLAR_SPOKES],
+            ['rings', polar.rings, POLAR_RINGS],
+            ['range', polar.chromaLimit, COLOR_WARPER_CHROMA_LIMITS],
+          ] as const
+        ).map(([key, value, options]) => (
+          <div key={key} className="flex min-w-0 flex-col gap-1">
+            <span className="text-xs text-text-secondary">{t(`adjustments.colorWarper.${key}`)}</span>
+            <Dropdown
+              className="w-full"
+              triggerClassName="bg-surface"
+              value={value}
+              options={options.map((v) => ({ value: v, label: String(v) }))}
+              onChange={(v) => {
+                setSelected(null);
+                setSelectedSlice(null);
+                setWheelSelection(new Set());
+                setSliceSelection(new Set());
+                update((p) =>
+                  resamplePolarWarper(
+                    p,
+                    key === 'spokes' ? Number(v) : p.spokes,
+                    key === 'rings' ? Number(v) : p.rings,
+                    key === 'range' ? Number(v) : p.chromaLimit,
+                  ),
+                );
+              }}
+            />
+          </div>
+        ))}
+      </div>
+      <div
+        className="text-xs"
+        onBlur={() => {
+          angleSliderRef.current = null;
+        }}
+      >
+        <Slider
+          label={t('adjustments.colorWarper.gridAngle')}
+          min={0}
+          max={359.9}
+          step={0.1}
+          defaultValue={0}
+          suffix="°"
+          value={polar.angle ?? 0}
+          onDragStateChange={(dragging) => {
+            if (!dragging) angleSliderRef.current = null;
+            onDragStateChange?.(dragging);
+          }}
+          onChange={(event) => {
+            angleSliderRef.current ??= structuredClone(polar);
+            const base = angleSliderRef.current;
+            update(() =>
+              resamplePolarWarper(base, base.spokes, base.rings, base.chromaLimit, Number(event.target.value)),
+            );
+          }}
+          onPointerUp={() => {
+            angleSliderRef.current = null;
+          }}
+        />
+      </div>
       <div className="flex flex-col gap-1">
         <div className="relative aspect-square overflow-hidden rounded-md border border-border-color bg-bg-primary">
           <canvas
@@ -803,85 +866,22 @@ export default function PolarColorWarper({ adjustments, setAdjustments, onDragSt
           <Minimize2 size={15} />
         </button>
       </div>
+      <div className="grid grid-cols-3 gap-1 text-xs">
+        {(['hue', 'chroma', 'lightness'] as const).map((channel) => (
+          <button
+            key={channel}
+            className="rounded-md bg-surface px-2 py-1.5 hover:bg-card-active"
+            onClick={() => resetChannel(channel)}
+          >
+            {t(`adjustments.colorWarper.reset_${channel}`)}
+          </button>
+        ))}
+      </div>
       <details className="group border-t border-border-color pt-2">
         <summary className="cursor-pointer text-xs text-text-secondary hover:text-text-primary">
           {t('adjustments.colorWarper.moreOptions')}
         </summary>
         <div className="flex flex-col gap-3 pt-3">
-          <div className="grid grid-cols-3 gap-2">
-            {(
-              [
-                ['spokes', polar.spokes, POLAR_SPOKES],
-                ['rings', polar.rings, POLAR_RINGS],
-                ['range', polar.chromaLimit, COLOR_WARPER_CHROMA_LIMITS],
-              ] as const
-            ).map(([key, value, options]) => (
-              <div key={key} className="flex min-w-0 flex-col gap-1">
-                <span className="text-xs text-text-secondary">{t(`adjustments.colorWarper.${key}`)}</span>
-                <Dropdown
-                  className="w-full"
-                  triggerClassName="bg-surface"
-                  value={value}
-                  options={options.map((v) => ({ value: v, label: String(v) }))}
-                  onChange={(v) => {
-                    setSelected(null);
-                    setSelectedSlice(null);
-                    setWheelSelection(new Set());
-                    setSliceSelection(new Set());
-                    update((p) =>
-                      resamplePolarWarper(
-                        p,
-                        key === 'spokes' ? Number(v) : p.spokes,
-                        key === 'rings' ? Number(v) : p.rings,
-                        key === 'range' ? Number(v) : p.chromaLimit,
-                      ),
-                    );
-                  }}
-                />
-              </div>
-            ))}
-          </div>
-          <div
-            className="text-xs"
-            onBlur={() => {
-              angleSliderRef.current = null;
-            }}
-          >
-            <Slider
-              label={t('adjustments.colorWarper.gridAngle')}
-              min={0}
-              max={359.9}
-              step={0.1}
-              defaultValue={0}
-              suffix="°"
-              value={polar.angle ?? 0}
-              onDragStateChange={(dragging) => {
-                if (!dragging) angleSliderRef.current = null;
-                onDragStateChange?.(dragging);
-              }}
-              onChange={(event) => {
-                angleSliderRef.current ??= structuredClone(polar);
-                const base = angleSliderRef.current;
-                update(() =>
-                  resamplePolarWarper(base, base.spokes, base.rings, base.chromaLimit, Number(event.target.value)),
-                );
-              }}
-              onPointerUp={() => {
-                angleSliderRef.current = null;
-              }}
-            />
-          </div>
-          <div className="grid grid-cols-3 gap-1 text-xs">
-            {(['hue', 'chroma', 'lightness'] as const).map((channel) => (
-              <button
-                key={channel}
-                className="rounded-md bg-surface px-2 py-1.5 hover:bg-card-active"
-                onClick={() => resetChannel(channel)}
-              >
-                {t(`adjustments.colorWarper.reset_${channel}`)}
-              </button>
-            ))}
-          </div>
           <p className="text-xs text-text-secondary">
             {t(linked ? 'adjustments.colorWarper.linkedHelp' : 'adjustments.colorWarper.polarHelp')}
           </p>
