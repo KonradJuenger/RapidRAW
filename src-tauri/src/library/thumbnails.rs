@@ -1149,7 +1149,7 @@ pub fn get_cached_or_generate_thumbnail_image(
     let metadata = read_thumbnail_metadata(path_str, app_handle);
     let adjustments_bytes = metadata_adjustments_bytes(&metadata);
     let plugins = thumbnail_plugins(metadata.as_ref()).map_err(anyhow::Error::msg)?;
-    let generate = |plan| {
+    let generate = |plan: &RenderPlan| {
         generate_thumbnail_data(
             path_str,
             gpu_context,
