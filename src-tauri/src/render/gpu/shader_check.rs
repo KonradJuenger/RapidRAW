@@ -113,8 +113,9 @@ fn check_plugin_output(context: &GpuContext, processor: &GpuProcessor) -> Result
     let size = 32;
     let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(size, size, Rgb([128; 3])));
     let slot = crate::render::gpu::compute::upload_image(context, &image);
-    let guided = processor.build_guided_coeffs(&slot.view, size, size, 0);
+    let guided = processor.build_guided_coeffs(&slot.view, size, size, 0, false);
     let input = GpuImageEntry {
+        footage: false,
         id: 0,
         texture: slot.texture,
         texture_view: slot.view,
