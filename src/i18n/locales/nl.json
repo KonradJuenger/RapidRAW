@@ -254,7 +254,7 @@
         "remove": "Effect verwijderen",
         "rerollSeed": "Nieuwe willekeurige seed genereren",
         "sceneLinear": "Vóór tonemapping",
-        "selectFiles": "Selecteer plugin.json en effect.wgsl samen. Voeg panel.html toe als dit bestand is meegeleverd.",
+        "selectFiles": "Selecteer plugin.json en effect.wgsl samen.",
         "title": "Plug-ins",
         "unavailable": "Deze versie van de plug-in ontbreekt.",
         "uninstall": "Verwijderen",

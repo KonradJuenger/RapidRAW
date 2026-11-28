@@ -5,7 +5,6 @@ In **Effects → Plugins**, choose **Install plugin**. On desktop, select `plugi
 | Example                        | Package files                              | What it demonstrates                                                                                   |
 | ------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
 | [Noise](noise)                 | `plugin.json`, `effect.wgsl`               | A deterministic noise shader with RapidRAW's Amount slider and seed controls.                          |
-| [Harmonizer Wheel](harmonizer) | `plugin.json`, `effect.wgsl`, `panel.html` | RapidRAW's Palette dropdown and Strength slider alongside an HTML color wheel with live preview.       |
 | [Color Tone](color-tone)       | `plugin.json`, `effect.wgsl`               | A color field, segmented buttons, a range picker, a color wheel, and a curve declared in the manifest. |
 
 Use **Installed plugins** to uninstall a package version. RapidRAW keeps the effect and its settings in each photo’s sidecar. Preview skips a missing version. To export, reinstall that version or turn off the effect on the photo.
@@ -51,9 +50,7 @@ Declare controls in the manifest's `parameters` array. RapidRAW renders them usi
 | `segmented` | The same `options` and default rules as a dropdown. The choices appear as buttons.                                                                      |
 | `toggle`    | Use `0` for off and `1` for on.                                                                                                                         |
 | `color`     | The numeric default is a packed 24-bit sRGB color. For example, `16711680` is `#ff0000`. Cast the shader value to `u32` before extracting the channels. |
-| `hidden`    | `min`, `max`, and `step`. Use this for numeric parameters edited by a control group or custom panel.                                                    |
-
-Standard controls appear above any custom HTML panel.
+| `hidden`    | `min`, `max`, and `step`. Use this for numeric parameters edited by a control group.                                                    |
 
 ```json
 {
@@ -79,19 +76,3 @@ Add groups to the manifest's optional `controls` array. They appear below indivi
 ```
 
 The curve uses RapidRAW's Point Curve editor. Click the graph to add a point, drag points to move them, and right-click an interior point to remove it. The photo sidecar stores the edited points by curve ID. In WGSL, call `curve(params, 0u, value)` to evaluate the first declared curve using RapidRAW's cubic Hermite interpolation. Curve indices count only curve groups, in manifest order. The input and result use the normalized 0–1 domain.
-
-## Custom HTML panels
-
-RapidRAW displays `panel.html` inside the effect in Effects. Keep all three Harmonizer files in the same folder and install the manifest. Choose a palette preset or move a wheel handle to make a custom palette. Undo restores the previous saved parameters.
-
-Put the panel's scripts and styles inline in `panel.html`. Let its content determine its height so the Effects sidebar can scroll the whole panel. RapidRAW supplies theme variables and locale. The sandboxed panel edits its own effect through this bridge.
-
-| API                              | Behavior                                                                             |
-| -------------------------------- | ------------------------------------------------------------------------------------ |
-| `await rapidraw.getState()`      | Return saved numeric parameters once the panel connects.                             |
-| `rapidraw.onState(listener)`     | Subscribe to saved values, including undo and redo. Returns an unsubscribe function. |
-| `rapidraw.preview({ hue1: 42 })` | Preview a patch to the effect's numeric parameters.                                  |
-| `rapidraw.commit({ hue1: 42 })`  | Supply final values and save them as one undo step if they changed.                  |
-| `rapidraw.cancel()`              | Clear the panel's preview.                                                           |
-
-RapidRAW clamps numeric ranges and uses the manifest default for unavailable choices or toggle values. The panel receives updates when a standard control changes and can update those same parameters through the bridge. Switching photos, closing the panel, or undoing the saved edit invalidates a pending gesture. Export uses the saved values and shader independently of the panel.

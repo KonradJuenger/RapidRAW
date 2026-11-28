@@ -254,7 +254,7 @@
         "remove": "移除效果",
         "rerollSeed": "重新產生隨機種子",
         "sceneLinear": "色調映射前",
-        "selectFiles": "請同時選取 plugin.json 和 effect.wgsl。如果包含 panel.html，請一併選取。",
+        "selectFiles": "請同時選取 plugin.json 和 effect.wgsl。",
         "title": "外掛",
         "unavailable": "缺少此版本的外掛。",
         "uninstall": "解除安裝",

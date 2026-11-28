@@ -46,8 +46,6 @@ interface EditorState {
   selectedImage: SelectedImage | null;
   adjustments: Adjustments;
   previewOverride: Adjustments | null;
-  pluginEditRevision: number;
-  pluginPreview: { owner: symbol; adjustments: Adjustments } | null;
 
   // History State
   history: Adjustments[];
@@ -120,8 +118,6 @@ interface EditorState {
 
   // Actions
   setEditor: (updater: Partial<EditorState> | ((state: EditorState) => Partial<EditorState>)) => void;
-  previewPluginEdit: (owner: symbol, revision: number, adjustments: Adjustments) => void;
-  cancelPluginPreview: (owner: symbol) => void;
   pushHistory: (newAdjustments: Adjustments, label?: string) => void;
   undo: () => void;
   redo: () => void;
@@ -198,25 +194,10 @@ export const canvasToolState = (activeTool: Partial<CanvasToolState> = {}): Canv
   ...activeTool,
 });
 
-const clearPluginPreview = (state: EditorState): Partial<EditorState> => ({
-  pluginPreview: null,
-  ...(state.pluginPreview?.adjustments === state.previewOverride && {
-    previewOverride: null,
-    isSliderDragging: false,
-  }),
-});
-
-const invalidatePluginEdit = (state: EditorState): Partial<EditorState> => ({
-  ...clearPluginPreview(state),
-  pluginEditRevision: state.pluginEditRevision + 1,
-});
-
 export const useEditorStore = create<EditorState>((set, get) => ({
   selectedImage: null,
   adjustments: INITIAL_ADJUSTMENTS,
   previewOverride: null,
-  pluginEditRevision: 0,
-  pluginPreview: null,
   history: [INITIAL_ADJUSTMENTS],
   historyLabels: [''],
   historyIndex: 0,
@@ -279,34 +260,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   wgpuPhase: 'hidden',
   patchesSentToBackend: new Set<string>(),
 
-  setEditor: (updater) =>
-    set((state) => {
-      const next = typeof updater === 'function' ? updater(state) : updater;
-      const changesEdit =
-        (next.adjustments !== undefined && next.adjustments !== state.adjustments) ||
-        ('selectedImage' in next && next.selectedImage?.path !== state.selectedImage?.path) ||
-        (next.showOriginal !== undefined && next.showOriginal !== state.showOriginal) ||
-        ('previewOverride' in next && next.previewOverride !== state.previewOverride);
-      return changesEdit ? { ...invalidatePluginEdit(state), ...next } : next;
-    }),
-
-  previewPluginEdit: (owner, revision, adjustments) =>
-    set((state) => {
-      if (
-        revision !== state.pluginEditRevision ||
-        (state.previewOverride !== null && state.pluginPreview?.owner !== owner)
-      ) {
-        return state;
-      }
-      return {
-        pluginPreview: { owner, adjustments },
-        previewOverride: adjustments,
-        isSliderDragging: true,
-      };
-    }),
-
-  cancelPluginPreview: (owner) =>
-    set((state) => (state.pluginPreview?.owner === owner ? clearPluginPreview(state) : state)),
+  setEditor: (updater) => set((state) => (typeof updater === 'function' ? updater(state) : updater)),
 
   pushHistory: (newAdj, label) =>
     set((state) => {
@@ -326,9 +280,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((state) => {
       if (state.historyIndex > 0) {
         const newIndex = state.historyIndex - 1;
-        return { ...invalidatePluginEdit(state), historyIndex: newIndex, adjustments: state.history[newIndex] };
+        return { historyIndex: newIndex, adjustments: state.history[newIndex] };
       }
-      return invalidatePluginEdit(state);
+      return state;
     });
   },
 
@@ -337,9 +291,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((state) => {
       if (state.historyIndex < state.history.length - 1) {
         const newIndex = state.historyIndex + 1;
-        return { ...invalidatePluginEdit(state), historyIndex: newIndex, adjustments: state.history[newIndex] };
+        return { historyIndex: newIndex, adjustments: state.history[newIndex] };
       }
-      return invalidatePluginEdit(state);
+      return state;
     });
   },
 
@@ -347,7 +301,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (path !== undefined) historyPath = path;
     const restored = path ? restoreStoredHistory(path, initialState) : null;
     set((state) => ({
-      ...invalidatePluginEdit(state),
       ...(restored ?? { history: [initialState], historyLabels: [''], historyIndex: 0 }),
       adjustments: initialState,
       ...(state.cropSessionSnapshot
@@ -379,7 +332,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     debouncedSetHistory.flush();
     set((state) => {
       if (index >= 0 && index < state.history.length) {
-        return { ...invalidatePluginEdit(state), historyIndex: index, adjustments: state.history[index] };
+        return { historyIndex: index, adjustments: state.history[index] };
       }
       return state;
     });

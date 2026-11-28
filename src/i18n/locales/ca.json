@@ -254,7 +254,7 @@
         "remove": "Elimina l’efecte",
         "rerollSeed": "Canvia la llavor aleatòria",
         "sceneLinear": "Abans del mapatge tonal",
-        "selectFiles": "Selecciona plugin.json i effect.wgsl junts, i panel.html si s’inclou.",
+        "selectFiles": "Selecciona plugin.json i effect.wgsl junts.",
         "title": "Connectors",
         "unavailable": "Falta aquesta versió del connector.",
         "uninstall": "Desinstal·la",

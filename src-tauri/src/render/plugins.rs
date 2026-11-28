@@ -27,8 +27,6 @@ struct Manifest {
     #[serde(default)]
     uses_seed: bool,
     shader: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    panel: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     controls: Vec<ControlGroup>,
 }
@@ -43,7 +41,6 @@ pub struct PluginInfo {
     parameters: Vec<Parameter>,
     uses_seed: bool,
     digest: String,
-    has_panel: bool,
     enabled: bool,
     controls: Vec<ControlGroup>,
 }
@@ -59,7 +56,6 @@ impl From<&InstalledPlugin> for PluginInfo {
             parameters: manifest.parameters.clone(),
             uses_seed: manifest.uses_seed,
             digest: plugin.digest.to_hex().to_string(),
-            has_panel: manifest.panel.is_some(),
             enabled: plugin.is_enabled(),
             controls: manifest.controls.clone(),
         }
@@ -466,13 +462,6 @@ fn validate_package(mut manifest: Manifest) -> Result<InstalledPlugin, String> {
     if !valid_id(&manifest.id) || !valid_label(&manifest.name) {
         return Err("Invalid plugin ID or name".into());
     }
-    if manifest
-        .panel
-        .as_ref()
-        .is_some_and(|html| html.trim().is_empty())
-    {
-        return Err("The plugin panel is empty".into());
-    }
     let mut ids = BTreeSet::new();
     for parameter in &manifest.parameters {
         if !valid_id(&parameter.id)
@@ -558,10 +547,9 @@ pub fn list_render_plugins() -> Vec<PluginInfo> {
 fn parse_install_package(
     contents: String,
     shader: Option<String>,
-    panel: Option<String>,
 ) -> Result<InstalledPlugin, String> {
     let manifest = serde_json::from_str(&contents).map_err(|err| err.to_string())?;
-    validate_install_package(manifest, shader, panel)
+    validate_install_package(manifest, shader)
 }
 
 fn read_plugin_package(manifest_path: &Path) -> Result<InstalledPlugin, String> {
@@ -573,7 +561,7 @@ fn read_plugin_package(manifest_path: &Path) -> Result<InstalledPlugin, String> 
     })?;
     let manifest: Value = serde_json::from_str(&contents).map_err(|err| err.to_string())?;
     if manifest.get("shader").is_some() || !manifest.is_object() {
-        return validate_install_package(manifest, None, None);
+        return validate_install_package(manifest, None);
     }
 
     let shader =
@@ -584,34 +572,23 @@ fn read_plugin_package(manifest_path: &Path) -> Result<InstalledPlugin, String> 
                 format!("Could not read effect.wgsl. {err}")
             }
         })?;
-    let panel = match fs::read_to_string(manifest_path.with_file_name("panel.html")) {
-        Ok(html) => Some(html),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(format!("Could not read panel.html. {err}")),
-    };
-    validate_install_package(manifest, Some(shader), panel)
+    validate_install_package(manifest, Some(shader))
 }
 
 fn validate_install_package(
     mut manifest: Value,
     shader: Option<String>,
-    panel: Option<String>,
 ) -> Result<InstalledPlugin, String> {
     let fields = manifest
         .as_object_mut()
         .ok_or("Plugin manifest must be an object")?;
     if let Some(shader) = shader {
-        if fields.contains_key("shader") || fields.contains_key("panel") {
-            return Err(
-                "A split plugin manifest cannot contain inline shader or panel fields".into(),
-            );
+        if fields.contains_key("shader") {
+            return Err("A split plugin manifest cannot contain an inline shader field".into());
         }
         fields.insert("shader".into(), Value::String(shader));
-        if let Some(panel) = panel {
-            fields.insert("panel".into(), Value::String(panel));
-        }
-    } else if !fields.contains_key("shader") || panel.is_some() {
-        return Err("Missing effect.wgsl. Select it with plugin.json and any panel.html.".into());
+    } else if !fields.contains_key("shader") {
+        return Err("Missing effect.wgsl. Select it with plugin.json.".into());
     }
     validate_package(serde_json::from_value(manifest).map_err(|err| err.to_string())?)
 }
@@ -621,13 +598,12 @@ pub async fn install_render_plugin(
     app: tauri::AppHandle,
     contents: Option<String>,
     shader: Option<String>,
-    panel: Option<String>,
     manifest_path: Option<PathBuf>,
 ) -> Result<PluginInfo, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let plugin = Arc::new(match (manifest_path, contents, shader, panel) {
-            (Some(path), None, None, None) => read_plugin_package(&path)?,
-            (None, Some(contents), shader, panel) => parse_install_package(contents, shader, panel)?,
+        let plugin = Arc::new(match (manifest_path, contents, shader) {
+            (Some(path), None, None) => read_plugin_package(&path)?,
+            (None, Some(contents), shader) => parse_install_package(contents, shader)?,
             _ => return Err("Select a plugin manifest to install".into()),
         });
         validate_composed_shader(Arc::clone(&plugin))?;
@@ -724,17 +700,6 @@ pub fn set_render_plugin_enabled(
     drop(installed);
     let _ = app.emit(PACKAGES_CHANGED_EVENT, ());
     Ok(info)
-}
-
-#[tauri::command]
-pub fn get_render_plugin_panel(id: String, version: u32) -> Result<String, String> {
-    INSTALLED
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .get(&(id, version))
-        .filter(|plugin| plugin.is_enabled())
-        .and_then(|plugin| plugin.manifest.panel.clone())
-        .ok_or_else(|| "Render plugin panel is unavailable".into())
 }
 
 fn active(adjustments: &Value) -> impl Iterator<Item = &Value> {
@@ -880,7 +845,6 @@ fn sample_registry() -> Registry {
     let plugin = parse_install_package(
         include_str!("../../../examples/render-plugins/noise/plugin.json").into(),
         Some(include_str!("../../../examples/render-plugins/noise/effect.wgsl").into()),
-        None,
     )
     .unwrap();
     BTreeMap::from([(
@@ -943,14 +907,9 @@ mod tests {
     #[test]
     fn desktop_installs_each_example_from_its_manifest() {
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/render-plugins");
-        for (folder, has_panel) in [
-            ("noise", false),
-            ("harmonizer", true),
-            ("color-tone", false),
-        ] {
+        for folder in ["noise", "color-tone"] {
             let plugin =
                 Arc::new(read_plugin_package(&examples.join(folder).join("plugin.json")).unwrap());
-            assert_eq!(plugin.manifest.panel.is_some(), has_panel);
             validate_composed_shader(plugin).unwrap();
         }
     }
@@ -1033,46 +992,9 @@ mod tests {
 
     #[test]
     fn missing_shader_names_the_companion_file() {
-        let manifest = include_str!("../../../examples/render-plugins/harmonizer/plugin.json");
-        let error = parse_install_package(manifest.into(), None, None)
-            .err()
-            .unwrap();
+        let manifest = include_str!("../../../examples/render-plugins/noise/plugin.json");
+        let error = parse_install_package(manifest.into(), None).err().unwrap();
         assert!(error.contains("Missing effect.wgsl"));
-    }
-
-    #[test]
-    fn split_harmonizer_package_round_trips_and_renders_with_saved_parameters() {
-        let package = parse_install_package(
-            include_str!("../../../examples/render-plugins/harmonizer/plugin.json").into(),
-            Some(include_str!("../../../examples/render-plugins/harmonizer/effect.wgsl").into()),
-            Some(include_str!("../../../examples/render-plugins/harmonizer/panel.html").into()),
-        )
-        .unwrap();
-        let restored = parse_package(&serde_json::to_vec(&package.manifest).unwrap()).unwrap();
-        assert_eq!(package.digest, restored.digest);
-        assert!(restored.manifest.panel.is_some());
-        let restored = Arc::new(restored);
-        validate_composed_shader(Arc::clone(&restored)).unwrap();
-        let registry = BTreeMap::from([(
-            (restored.manifest.id.clone(), restored.manifest.version),
-            restored,
-        )]);
-        let plan = build_render_plan(
-            &json!({"pluginEffects": [{"pluginId": "rapidraw.example.harmonizer", "version": 2, "parameters": {"hue2": 190, "palette": 2}}]}),
-            true,
-            &registry,
-        ).unwrap();
-        assert_eq!(
-            plan.uniforms,
-            [
-                0.35f32.to_bits(),
-                20f32.to_bits(),
-                190f32.to_bits(),
-                260f32.to_bits(),
-                2f32.to_bits(),
-                0
-            ]
-        );
     }
 
     #[test]

@@ -254,7 +254,7 @@
         "remove": "Quitar efecto",
         "rerollSeed": "Generar otra semilla",
         "sceneLinear": "Antes del mapeo de tonos",
-        "selectFiles": "Selecciona plugin.json y effect.wgsl juntos, además de panel.html si está incluido.",
+        "selectFiles": "Selecciona plugin.json y effect.wgsl juntos.",
         "title": "Complementos",
         "unavailable": "Falta esta versión del complemento.",
         "uninstall": "Desinstalar",

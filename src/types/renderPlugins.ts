@@ -44,7 +44,6 @@ export interface RenderPlugin {
   controls?: RenderPluginControlGroup[];
   usesSeed: boolean;
   digest: string;
-  hasPanel: boolean;
   enabled: boolean;
 }
 

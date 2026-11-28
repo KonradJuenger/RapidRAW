@@ -254,7 +254,7 @@
         "remove": "エフェクトを削除",
         "rerollSeed": "シードを再生成",
         "sceneLinear": "トーンマッピング前",
-        "selectFiles": "plugin.json と effect.wgsl を一緒に選択し、panel.html があればそれも選択してください。",
+        "selectFiles": "plugin.json と effect.wgsl を一緒に選択してください。",
         "title": "プラグイン",
         "unavailable": "このバージョンのプラグインがありません。",
         "uninstall": "アンインストール",

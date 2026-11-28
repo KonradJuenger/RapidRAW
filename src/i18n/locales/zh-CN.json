@@ -254,7 +254,7 @@
         "remove": "移除效果",
         "rerollSeed": "重新生成随机种子",
         "sceneLinear": "色调映射前",
-        "selectFiles": "请同时选择 plugin.json 和 effect.wgsl，如有 panel.html 也一并选择。",
+        "selectFiles": "请同时选择 plugin.json 和 effect.wgsl。",
         "title": "插件",
         "unavailable": "缺少此版本的插件。",
         "uninstall": "卸载",

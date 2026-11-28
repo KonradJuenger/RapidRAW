@@ -136,15 +136,7 @@ pub fn run() {
     let is_headless = matches!(launch_req, LaunchRequest::HeadlessExport(_));
 
     #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(unused_mut))]
-    let mut builder =
-        tauri::Builder::default().invoke_system(include_str!("app/tauri_ipc.js").replace(
-            "__RAPIDRAW_ANDROID__",
-            if cfg!(target_os = "android") {
-                "true"
-            } else {
-                "false"
-            },
-        ));
+    let mut builder = tauri::Builder::default();
 
     #[cfg(target_os = "linux")]
     {
@@ -653,7 +645,6 @@ pub fn run() {
             render::plugins::install_render_plugin,
             render::plugins::set_render_plugin_enabled,
             render::plugins::uninstall_render_plugin,
-            render::plugins::get_render_plugin_panel,
             render::commands::subscribe_analytics,
             render::commands::generate_preview_for_path,
             library::presets::generate_preset_preview,

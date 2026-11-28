@@ -254,7 +254,7 @@
         "remove": "Effekt entfernen",
         "rerollSeed": "Zufallswert neu erzeugen",
         "sceneLinear": "Vor dem Tone Mapping",
-        "selectFiles": "Wähle plugin.json und effect.wgsl zusammen aus. Falls vorhanden, wähle auch panel.html aus.",
+        "selectFiles": "Wähle plugin.json und effect.wgsl zusammen aus.",
         "title": "Plugins",
         "unavailable": "Diese Plugin-Version fehlt.",
         "uninstall": "Deinstallieren",

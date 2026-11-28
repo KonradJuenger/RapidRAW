@@ -254,7 +254,7 @@
         "remove": "Удалить эффект",
         "rerollSeed": "Сгенерировать новое начальное значение",
         "sceneLinear": "До тонального отображения",
-        "selectFiles": "Выберите plugin.json и effect.wgsl вместе, а также panel.html, если он есть.",
+        "selectFiles": "Выберите plugin.json и effect.wgsl вместе.",
         "title": "Плагины",
         "unavailable": "Эта версия плагина отсутствует.",
         "uninstall": "Удалить",

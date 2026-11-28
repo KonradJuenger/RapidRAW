@@ -254,7 +254,7 @@
         "remove": "Ta bort effekten",
         "rerollSeed": "Generera ett nytt slumpfrö",
         "sceneLinear": "Före tonmappning",
-        "selectFiles": "Välj plugin.json och effect.wgsl tillsammans, samt panel.html om den ingår.",
+        "selectFiles": "Välj plugin.json och effect.wgsl tillsammans.",
         "title": "Insticksprogram",
         "unavailable": "Den här versionen av tillägget saknas.",
         "uninstall": "Avinstallera",

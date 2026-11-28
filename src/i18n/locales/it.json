@@ -254,7 +254,7 @@
         "remove": "Rimuovi effetto",
         "rerollSeed": "Genera un nuovo seme",
         "sceneLinear": "Prima della mappatura tonale",
-        "selectFiles": "Seleziona insieme plugin.json ed effect.wgsl, oltre a panel.html se incluso.",
+        "selectFiles": "Seleziona insieme plugin.json ed effect.wgsl.",
         "title": "Plugin",
         "unavailable": "Questa versione del plugin non è disponibile.",
         "uninstall": "Disinstalla",

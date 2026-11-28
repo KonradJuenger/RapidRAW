@@ -40,7 +40,6 @@ export enum Invokes {
   GenerateMaskOverlay = 'generate_mask_overlay',
   GeneratePresetPreview = 'generate_preset_preview',
   GenerateUncroppedPreview = 'generate_uncropped_preview',
-  GetRenderPluginPanel = 'get_render_plugin_panel',
   InstallRenderPlugin = 'install_render_plugin',
   ListRenderPlugins = 'list_render_plugins',
   SetRenderPluginEnabled = 'set_render_plugin_enabled',

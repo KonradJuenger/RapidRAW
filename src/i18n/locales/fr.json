@@ -254,7 +254,7 @@
         "remove": "Supprimer l’effet",
         "rerollSeed": "Générer une nouvelle graine",
         "sceneLinear": "Avant le mappage tonal",
-        "selectFiles": "Sélectionnez plugin.json et effect.wgsl ensemble, ainsi que panel.html s’il est inclus.",
+        "selectFiles": "Sélectionnez plugin.json et effect.wgsl ensemble.",
         "title": "Extensions",
         "unavailable": "Cette version du module est manquante.",
         "uninstall": "Désinstaller",

@@ -5,7 +5,6 @@ import { confirm, open } from '@tauri-apps/plugin-dialog';
 import { ArrowDown, ArrowUp, ChevronDown, CircleAlert, FolderOpen, Loader2, Shuffle, Trash2 } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { v4 as uuidv4 } from 'uuid';
-import { useToolVisibility } from '../../context/ToolVisibilityContext';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { Invokes } from '../../types/invokes';
 import type { RenderPlugin, RenderPluginEffect } from '../../types/renderPlugins';
@@ -15,7 +14,6 @@ import Dropdown from '../ui/Dropdown';
 import Switch from '../ui/Switch';
 import Text from '../ui/Text';
 import AdjustmentSubSection from './AdjustmentSubSection';
-import RenderPluginPanel from './RenderPluginPanel';
 import RenderPluginControls, { pluginSwitchClass } from './RenderPluginControls';
 
 interface Props {
@@ -39,11 +37,6 @@ export default function RenderPlugins({ effects = [], order, setAdjustments, onD
   const fileInput = useRef<HTMLInputElement>(null);
   const osPlatform = useSettingsStore((state) => state.osPlatform);
   const usesFileInput = osPlatform === 'android' || osPlatform === 'ios';
-  const collapsed = useSettingsStore((state) =>
-    state.appSettings?.adjustmentLayout?.collapsedTools?.includes('renderPlugins'),
-  );
-  const visibility = useToolVisibility('renderPlugins');
-  const showPanels = !collapsed && visibility?.isVisible !== false;
   const installed = useMemo(
     () => new Map(plugins?.map((plugin) => [pluginKey(plugin.id, plugin.version), plugin])),
     [plugins],
@@ -170,12 +163,11 @@ export default function RenderPlugins({ effects = [], order, setAdjustments, onD
           ? files[0]
           : files.find((file) => file.name === 'plugin.json');
       const shader = files.find((file) => file.name === 'effect.wgsl');
-      const panel = files.find((file) => file.name === 'panel.html');
-      if (!manifest || (files.length > 1 && (!shader || files.length !== (panel ? 3 : 2)))) {
+      if (!manifest || (files.length > 1 && (!shader || files.length !== 2))) {
         throw new Error(t('adjustments.effects.renderPlugins.selectFiles'));
       }
-      const [contents, shaderSource, panelSource] = await Promise.all([manifest.text(), shader?.text(), panel?.text()]);
-      return invoke<RenderPlugin>(Invokes.InstallRenderPlugin, { contents, shader: shaderSource, panel: panelSource });
+      const [contents, shaderSource] = await Promise.all([manifest.text(), shader?.text()]);
+      return invoke<RenderPlugin>(Invokes.InstallRenderPlugin, { contents, shader: shaderSource });
     });
   };
 
@@ -219,7 +211,7 @@ export default function RenderPlugins({ effects = [], order, setAdjustments, onD
             ref={fileInput}
             type="file"
             multiple
-            accept=".json,.wgsl,.html"
+            accept=".json,.wgsl"
             className="hidden"
             onChange={installFromFiles}
           />
@@ -322,7 +314,6 @@ export default function RenderPlugins({ effects = [], order, setAdjustments, onD
                     version: effect.version,
                   });
                   const showSeed = effect.enabled && plugin?.enabled && plugin.usesSeed;
-                  const showPanel = showPanels && plugin?.hasPanel;
                   return (
                     <li key={effect.id} className="min-w-0 space-y-2 py-2">
                       <Switch
@@ -362,9 +353,6 @@ export default function RenderPlugins({ effects = [], order, setAdjustments, onD
                           }
                           onDragStateChange={onDragStateChange}
                         />
-                      )}
-                      {effect.enabled && plugin?.enabled && showPanel && (
-                        <RenderPluginPanel plugin={plugin} effect={effect} />
                       )}
                       <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
                         {showSeed && (

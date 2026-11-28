@@ -254,7 +254,7 @@
         "remove": "Usuń efekt",
         "rerollSeed": "Wylosuj nowe ziarno",
         "sceneLinear": "Przed mapowaniem tonów",
-        "selectFiles": "Wybierz razem pliki plugin.json i effect.wgsl oraz panel.html, jeśli jest dołączony.",
+        "selectFiles": "Wybierz razem pliki plugin.json i effect.wgsl.",
         "title": "Wtyczki",
         "unavailable": "Brakuje tej wersji wtyczki.",
         "uninstall": "Odinstaluj",
