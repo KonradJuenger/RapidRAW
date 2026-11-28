@@ -242,6 +242,7 @@
       "renderPlugins": {
         "add": "Effect toevoegen",
         "disabled": "De plug-in is uitgeschakeld. Schakel deze in onder Geïnstalleerde plug-ins of zet dit effect uit voordat je exporteert.",
+        "enable": "Inschakelen",
         "finishing": "Afwerking",
         "install": "Plug-in installeren",
         "manage": "Geïnstalleerde plug-ins",
@@ -253,8 +254,10 @@
         "rerollSeed": "Nieuwe willekeurige seed genereren",
         "sceneLinear": "Vóór tonemapping",
         "selectFiles": "Selecteer plugin.json en effect.wgsl samen. Voeg panel.html toe als dit bestand is meegeleverd.",
-        "title": "Renderplug-ins",
+        "title": "Plug-ins",
         "unavailable": "Deze versie van de plug-in ontbreekt.",
+        "uninstall": "Verwijderen",
+        "uninstallMessage": "{{name}} (v{{version}}) verwijderen? Opgeslagen instellingen blijven bij je foto’s. Installeer deze versie opnieuw om het effect weer te gebruiken.",
         "versionLabel": "{{name}} (v{{version}})"
       },
       "roughness": "Ruwheid",

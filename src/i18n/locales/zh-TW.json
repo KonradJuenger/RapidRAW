@@ -242,6 +242,7 @@
       "renderPlugins": {
         "add": "新增效果",
         "disabled": "外掛已停用。請在「已安裝的外掛」中啟用它，或在匯出前關閉此效果。",
+        "enable": "啟用",
         "finishing": "後製",
         "install": "安裝外掛",
         "manage": "已安裝的外掛",
@@ -253,8 +254,10 @@
         "rerollSeed": "重新產生隨機種子",
         "sceneLinear": "色調映射前",
         "selectFiles": "請同時選取 plugin.json 和 effect.wgsl。如果包含 panel.html，請一併選取。",
-        "title": "算繪外掛",
+        "title": "外掛",
         "unavailable": "缺少此版本的外掛。",
+        "uninstall": "解除安裝",
+        "uninstallMessage": "要解除安裝 {{name}} (v{{version}}) 嗎？設定會隨照片保留。重新安裝此版本即可再次使用效果。",
         "versionLabel": "{{name}} (v{{version}})"
       },
       "roughness": "粗糙度",

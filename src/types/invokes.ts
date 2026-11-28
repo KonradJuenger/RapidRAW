@@ -42,6 +42,7 @@ export enum Invokes {
   InstallRenderPlugin = 'install_render_plugin',
   ListRenderPlugins = 'list_render_plugins',
   SetRenderPluginEnabled = 'set_render_plugin_enabled',
+  UninstallRenderPlugin = 'uninstall_render_plugin',
   GetStorageUsage = 'get_storage_usage',
   ClearAiMapsCache = 'clear_ai_maps_cache',
   ClearAiModels = 'clear_ai_models',

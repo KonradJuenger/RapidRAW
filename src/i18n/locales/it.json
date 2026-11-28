@@ -242,6 +242,7 @@
       "renderPlugins": {
         "add": "Aggiungi effetto",
         "disabled": "Il plugin è disattivato. Attivalo in Plugin installati o disattiva questo effetto prima di esportare.",
+        "enable": "Attiva",
         "finishing": "Finitura",
         "install": "Installa plugin",
         "manage": "Plugin installati",
@@ -253,8 +254,10 @@
         "rerollSeed": "Genera un nuovo seme",
         "sceneLinear": "Prima della mappatura tonale",
         "selectFiles": "Seleziona insieme plugin.json ed effect.wgsl, oltre a panel.html se incluso.",
-        "title": "Plugin di rendering",
+        "title": "Plugin",
         "unavailable": "Questa versione del plugin non è disponibile.",
+        "uninstall": "Disinstalla",
+        "uninstallMessage": "Disinstallare {{name}} (v{{version}})? Le impostazioni rimangono salvate con le foto. Reinstalla questa versione per usare di nuovo l’effetto.",
         "versionLabel": "{{name}} (v{{version}})"
       },
       "roughness": "Ruvidezza",

@@ -1,13 +1,13 @@
 # RapidRAW render plugin examples
 
-In **Effects → Render Plugins**, choose **Install plugin**. On desktop, select `plugin.json` and keep its companion files beside it. On mobile, select all files for the package together. Choose the plugin under **Add effect** to apply it to the current photo.
+In **Effects → Plugins**, choose **Install plugin**. On desktop, select `plugin.json` and keep its companion files beside it. On mobile, select all files for the package together. Choose the plugin under **Add effect** to apply it to the current photo.
 
 | Example                        | Package files                              | What it demonstrates                                                                                       |
 | ------------------------------ | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | [Noise](noise)                 | `plugin.json`, `effect.wgsl`               | A deterministic noise shader with RapidRAW's Amount slider and seed controls.                              |
 | [Harmonizer Wheel](harmonizer) | `plugin.json`, `effect.wgsl`, `panel.html` | An HTML color wheel with draggable and keyboard-accessible hue handles, palette presets, and live preview. |
 
-**Installed plugins** lets you turn a package version off and back on across photos. RapidRAW keeps the saved parameters. A missing or disabled version is bypassed in preview. Install or enable that version, or turn off its effect in the photo, before exporting.
+Use **Installed plugins** to uninstall a package version. RapidRAW keeps the effect and its settings in each photo’s sidecar. Preview skips a missing version. To export, reinstall that version or turn off the effect on the photo.
 
 ## Shader contract
 

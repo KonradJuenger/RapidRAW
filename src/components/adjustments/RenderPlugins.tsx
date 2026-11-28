@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
-import { open } from '@tauri-apps/plugin-dialog';
-import { ArrowDown, ArrowUp, ChevronDown, CircleAlert, Loader2, Shuffle, Trash2, Upload } from 'lucide-react';
+import { confirm, open } from '@tauri-apps/plugin-dialog';
+import { ArrowDown, ArrowUp, ChevronDown, CircleAlert, FolderOpen, Loader2, Shuffle, Trash2 } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { v4 as uuidv4 } from 'uuid';
 import { useToolVisibility } from '../../context/ToolVisibilityContext';
@@ -93,10 +93,28 @@ export default function RenderPlugins({ effects = [], order, setAdjustments, onD
     });
   };
 
-  const setPackageEnabled = async ({ id, version }: RenderPlugin, enabled: boolean) => {
+  const enablePackage = async ({ id, version }: RenderPlugin) => {
     setChangingPackage(true);
     try {
-      rememberPackage(await invoke<RenderPlugin>(Invokes.SetRenderPluginEnabled, { id, version, enabled }));
+      rememberPackage(await invoke<RenderPlugin>(Invokes.SetRenderPluginEnabled, { id, version, enabled: true }));
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setChangingPackage(false);
+    }
+  };
+
+  const uninstallPackage = async ({ id, version, name }: RenderPlugin) => {
+    setChangingPackage(true);
+    try {
+      const confirmed = await confirm(t('adjustments.effects.renderPlugins.uninstallMessage', { name, version }), {
+        title: t('adjustments.effects.renderPlugins.uninstall'),
+        kind: 'warning',
+        okLabel: t('adjustments.effects.renderPlugins.uninstall'),
+      });
+      if (!confirmed) return;
+      await invoke(Invokes.UninstallRenderPlugin, { id, version });
+      setPlugins((current) => current?.filter((plugin) => plugin.id !== id || plugin.version !== version) ?? []);
     } catch (error) {
       toast.error(String(error));
     } finally {
@@ -183,7 +201,7 @@ export default function RenderPlugins({ effects = [], order, setAdjustments, onD
   const installLabel = t('adjustments.effects.renderPlugins.install');
   const addLabel = t('adjustments.effects.renderPlugins.add');
   const available = plugins?.filter((plugin) => plugin.enabled) ?? [];
-  const busy = installing || plugins === null;
+  const busy = installing || changingPackage || plugins === null;
   const hasPlugins = available.length > 0;
 
   return (
@@ -199,13 +217,14 @@ export default function RenderPlugins({ effects = [], order, setAdjustments, onD
             onChange={installFromFiles}
           />
         )}
-        <div className="flex items-stretch gap-2">
+        <div className="flex flex-wrap items-stretch gap-2">
           {hasPlugins && (
-            <div className="relative min-w-0 flex-1">
+            <div className="relative min-w-0 flex-1 basis-28">
               <select
                 aria-label={addLabel}
                 className={`min-h-9 w-full appearance-none truncate rounded-md border border-border-color bg-surface py-1.5 pr-7 pl-2.5 text-sm text-text-primary ${focusClass}`}
                 value=""
+                disabled={busy}
                 onChange={(event) => add(event.target.value)}
               >
                 <option value="" disabled>
@@ -230,42 +249,55 @@ export default function RenderPlugins({ effects = [], order, setAdjustments, onD
           )}
           <button
             type="button"
-            aria-label={installLabel}
-            data-tooltip={hasPlugins ? installLabel : undefined}
-            className={`flex min-h-9 shrink-0 items-center justify-center gap-2 rounded-md border border-border-color bg-surface px-2.5 text-sm text-text-primary enabled:hover:bg-card-active disabled:opacity-50 ${focusClass} ${hasPlugins ? 'w-9' : 'w-full'}`}
+            className={`flex min-h-9 max-w-full grow items-center justify-center gap-2 rounded-md border border-border-color bg-surface px-2.5 py-1 text-sm text-text-primary enabled:hover:bg-card-active disabled:opacity-50 ${focusClass}`}
             disabled={busy}
             onClick={choosePackage}
           >
-            {busy ? (
+            {installing ? (
               <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />
             ) : (
-              <Upload size={14} aria-hidden="true" />
+              <FolderOpen size={14} className="shrink-0" aria-hidden="true" />
             )}
-            {!hasPlugins && installLabel}
+            {installLabel}
           </button>
         </div>
         {Boolean(plugins?.length) && (
-          <details className="border-b border-border-color pb-2">
+          <details className="group/packages border-b border-border-color pb-2">
             <summary
-              className={`w-fit cursor-pointer rounded-sm text-sm text-text-secondary hover:text-text-primary ${focusClass}`}
+              className={`flex min-h-8 cursor-pointer list-none items-center justify-between gap-2 rounded-sm text-sm text-text-secondary hover:text-text-primary [&::-webkit-details-marker]:hidden ${focusClass}`}
             >
               {t('adjustments.effects.renderPlugins.manage')}
+              <ChevronDown size={14} className="shrink-0 group-open/packages:rotate-180" aria-hidden="true" />
             </summary>
             <ul className="mt-2 divide-y divide-border-color">
               {plugins?.map((plugin) => {
-                const key = pluginKey(plugin.id, plugin.version);
+                const { id, version, name } = plugin;
+                const label = t('adjustments.effects.renderPlugins.versionLabel', { name, version });
                 return (
-                  <li key={key} className="py-2">
-                    <Switch
-                      label={t('adjustments.effects.renderPlugins.versionLabel', {
-                        name: plugin.name,
-                        version: plugin.version,
-                      })}
-                      checked={plugin.enabled}
-                      disabled={changingPackage}
-                      className="gap-2 rounded-md [overflow-wrap:anywhere] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-text-primary [&>div]:shrink-0"
-                      onChange={(enabled) => setPackageEnabled(plugin, enabled)}
-                    />
+                  <li key={pluginKey(id, version)} className="flex items-center justify-between gap-2 py-1.5">
+                    <span className="min-w-0 text-sm text-text-primary [overflow-wrap:anywhere]">{label}</span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {!plugin.enabled && (
+                        <button
+                          type="button"
+                          className={`rounded-md px-2 py-1 text-xs text-text-secondary enabled:hover:bg-surface enabled:hover:text-text-primary disabled:opacity-50 ${focusClass}`}
+                          disabled={busy}
+                          onClick={() => void enablePackage(plugin)}
+                        >
+                          {t('adjustments.effects.renderPlugins.enable')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={`${t('adjustments.effects.renderPlugins.uninstall')} ${label}`}
+                        data-tooltip={t('adjustments.effects.renderPlugins.uninstall')}
+                        className={iconButtonClass}
+                        disabled={busy}
+                        onClick={() => void uninstallPackage(plugin)}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
+                    </div>
                   </li>
                 );
               })}

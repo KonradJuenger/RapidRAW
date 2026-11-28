@@ -427,8 +427,18 @@ pub async fn install_render_plugin(
         }
         let dir = plugin_dir(&app)?;
         fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        let path = dir.join(package_filename(&key));
+        match fs::read(path.with_extension("digest")) {
+            Ok(digest) if digest.as_slice() != plugin.digest.as_bytes() => {
+                return Err("This plugin version was previously installed with different content. Increase the version number.".into());
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.to_string()),
+        }
+        remove_package_file(&path.with_extension("disabled"))?;
         crate::library::file_ops::write_file_atomic(
-            &dir.join(package_filename(&key)),
+            &path,
             &serde_json::to_vec(&plugin.manifest).map_err(|err| err.to_string())?,
         )
         .map_err(|err| err.to_string())?;
@@ -440,6 +450,39 @@ pub async fn install_render_plugin(
     })
     .await
     .map_err(|err| err.to_string())?
+}
+
+fn remove_package_file(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+#[tauri::command]
+pub fn uninstall_render_plugin(
+    app: tauri::AppHandle,
+    id: String,
+    version: u32,
+) -> Result<(), String> {
+    let key = (id, version);
+    let mut installed = INSTALLED.lock().unwrap_or_else(|err| err.into_inner());
+    let Some(plugin) = installed.get(&key) else {
+        return Ok(());
+    };
+    let path = plugin_dir(&app)?.join(package_filename(&key));
+    // Keep version identity for sidecars that still refer to this package.
+    crate::library::file_ops::write_file_atomic(
+        &path.with_extension("digest"),
+        plugin.digest.as_bytes(),
+    )
+    .map_err(|err| err.to_string())?;
+    remove_package_file(&path)?;
+    installed.remove(&key);
+    drop(installed);
+    let _ = app.emit(PACKAGES_CHANGED_EVENT, ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -458,11 +501,7 @@ pub fn set_render_plugin_enabled(
         .join(package_filename(&key))
         .with_extension("disabled");
     if enabled {
-        match fs::remove_file(marker) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err.to_string()),
-        }
+        remove_package_file(&marker)?;
     } else {
         crate::library::file_ops::write_file_atomic(&marker, b"").map_err(|err| err.to_string())?;
     }

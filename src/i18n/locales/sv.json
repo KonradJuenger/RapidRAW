@@ -242,6 +242,7 @@
       "renderPlugins": {
         "add": "Lägg till effekt",
         "disabled": "Insticksprogrammet är inaktiverat. Aktivera det under Installerade insticksprogram eller stäng av effekten före export.",
+        "enable": "Aktivera",
         "finishing": "Efterbehandling",
         "install": "Installera tillägg",
         "manage": "Installerade insticksprogram",
@@ -253,8 +254,10 @@
         "rerollSeed": "Generera ett nytt slumpfrö",
         "sceneLinear": "Före tonmappning",
         "selectFiles": "Välj plugin.json och effect.wgsl tillsammans, samt panel.html om den ingår.",
-        "title": "Renderingtillägg",
+        "title": "Insticksprogram",
         "unavailable": "Den här versionen av tillägget saknas.",
+        "uninstall": "Avinstallera",
+        "uninstallMessage": "Avinstallera {{name}} (v{{version}})? Inställningarna sparas med dina foton. Installera om den här versionen för att använda effekten igen.",
         "versionLabel": "{{name}} (v{{version}})"
       },
       "roughness": "Grovlek",

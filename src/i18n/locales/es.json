@@ -242,6 +242,7 @@
       "renderPlugins": {
         "add": "Añadir efecto",
         "disabled": "El complemento está desactivado. Actívalo en Complementos instalados o desactiva este efecto antes de exportar.",
+        "enable": "Activar",
         "finishing": "Acabado",
         "install": "Instalar complemento",
         "manage": "Complementos instalados",
@@ -253,8 +254,10 @@
         "rerollSeed": "Generar otra semilla",
         "sceneLinear": "Antes del mapeo de tonos",
         "selectFiles": "Selecciona plugin.json y effect.wgsl juntos, además de panel.html si está incluido.",
-        "title": "Complementos de renderizado",
+        "title": "Complementos",
         "unavailable": "Falta esta versión del complemento.",
+        "uninstall": "Desinstalar",
+        "uninstallMessage": "¿Desinstalar {{name}} (v{{version}})? Los ajustes se conservan con las fotos. Reinstala esta versión para volver a usar el efecto.",
         "versionLabel": "{{name}} (v{{version}})"
       },
       "roughness": "Rugosidad",

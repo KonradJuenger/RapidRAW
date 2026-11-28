@@ -242,6 +242,7 @@
       "renderPlugins": {
         "add": "Dodaj efekt",
         "disabled": "Wtyczka jest wyłączona. Włącz ją w sekcji Zainstalowane wtyczki lub wyłącz ten efekt przed eksportem.",
+        "enable": "Włącz",
         "finishing": "Wykończenie",
         "install": "Zainstaluj wtyczkę",
         "manage": "Zainstalowane wtyczki",
@@ -253,8 +254,10 @@
         "rerollSeed": "Wylosuj nowe ziarno",
         "sceneLinear": "Przed mapowaniem tonów",
         "selectFiles": "Wybierz razem pliki plugin.json i effect.wgsl oraz panel.html, jeśli jest dołączony.",
-        "title": "Wtyczki renderowania",
+        "title": "Wtyczki",
         "unavailable": "Brakuje tej wersji wtyczki.",
+        "uninstall": "Odinstaluj",
+        "uninstallMessage": "Odinstalować {{name}} (v{{version}})? Ustawienia pozostaną zapisane wraz ze zdjęciami. Zainstaluj tę wersję ponownie, aby przywrócić efekt.",
         "versionLabel": "{{name}} (v{{version}})"
       },
       "roughness": "Szorstkość",

@@ -1032,7 +1032,7 @@ rapidraw export /path/to/photos --output /path/to/output_dir --on-conflict overw
 
 ## Render plugins
 
-Open **Effects → Render Plugins → Install plugin** and choose `plugin.json` from one of the [example packages](examples/render-plugins). Keep the companion files in the same folder. On mobile, select the package files together. Add the installed effect to a photo. RapidRAW saves the effect and its parameters with the edit and applies them to preview and export.
+Open **Effects → Plugins → Install plugin** and choose `plugin.json` from one of the [example packages](examples/render-plugins). Keep the companion files in the same folder. On mobile, select the package files together. Add the installed effect to a photo. RapidRAW saves the effect and its parameters with the edit and applies them to preview and export.
 
 - [Noise](examples/render-plugins/noise) uses RapidRAW's built-in slider and seed controls.
 - [Harmonizer Wheel](examples/render-plugins/harmonizer) uses a custom HTML color wheel in Effects.

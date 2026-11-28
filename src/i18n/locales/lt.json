@@ -242,6 +242,7 @@
       "renderPlugins": {
         "add": "Pridėti efektą",
         "disabled": "Papildinys išjungtas. Prieš eksportuodami įjunkite jį skiltyje Įdiegti papildiniai arba išjunkite šį efektą.",
+        "enable": "Įjungti",
         "finishing": "Baigiamasis apdorojimas",
         "install": "Įdiegti papildinį",
         "manage": "Įdiegti papildiniai",
@@ -253,8 +254,10 @@
         "rerollSeed": "Sugeneruoti naują sėklą",
         "sceneLinear": "Prieš tonų atvaizdavimą",
         "selectFiles": "Kartu pasirinkite plugin.json ir effect.wgsl, taip pat panel.html, jei jis įtrauktas.",
-        "title": "Atvaizdavimo papildiniai",
+        "title": "Papildiniai",
         "unavailable": "Šios papildinio versijos nėra.",
+        "uninstall": "Pašalinti",
+        "uninstallMessage": "Pašalinti {{name}} (v{{version}})? Nuostatų reikšmės liks išsaugotos su nuotraukomis. Norėdami vėl naudoti efektą, įdiekite šią versiją iš naujo.",
         "versionLabel": "{{name}} (v{{version}})"
       },
       "roughness": "Šiurkštumas",

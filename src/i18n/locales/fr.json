@@ -242,6 +242,7 @@
       "renderPlugins": {
         "add": "Ajouter un effet",
         "disabled": "L’extension est désactivée. Activez-la dans Extensions installées ou désactivez cet effet avant d’exporter.",
+        "enable": "Activer",
         "finishing": "Finition",
         "install": "Installer un module",
         "manage": "Extensions installées",
@@ -253,8 +254,10 @@
         "rerollSeed": "Générer une nouvelle graine",
         "sceneLinear": "Avant le mappage tonal",
         "selectFiles": "Sélectionnez plugin.json et effect.wgsl ensemble, ainsi que panel.html s’il est inclus.",
-        "title": "Modules de rendu",
+        "title": "Extensions",
         "unavailable": "Cette version du module est manquante.",
+        "uninstall": "Désinstaller",
+        "uninstallMessage": "Désinstaller {{name}} (v{{version}}) ? Les réglages restent associés à vos photos. Réinstallez cette version pour réutiliser l’effet.",
         "versionLabel": "{{name}} (v{{version}})"
       },
       "roughness": "Rugosité",

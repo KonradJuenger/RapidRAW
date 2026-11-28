@@ -242,6 +242,7 @@
       "renderPlugins": {
         "add": "Afegeix un efecte",
         "disabled": "El connector està desactivat. Activa’l a Connectors instal·lats o desactiva aquest efecte per exportar.",
+        "enable": "Activa",
         "finishing": "Acabat",
         "install": "Instal·la un connector",
         "manage": "Connectors instal·lats",
@@ -253,8 +254,10 @@
         "rerollSeed": "Canvia la llavor aleatòria",
         "sceneLinear": "Abans del mapatge tonal",
         "selectFiles": "Selecciona plugin.json i effect.wgsl junts, i panel.html si s’inclou.",
-        "title": "Connectors de renderització",
+        "title": "Connectors",
         "unavailable": "Falta aquesta versió del connector.",
+        "uninstall": "Desinstal·la",
+        "uninstallMessage": "Vols desinstal·lar {{name}} (v{{version}})? Els ajustos es conserven amb les fotos. Torna a instal·lar aquesta versió per recuperar l’efecte.",
         "versionLabel": "{{name}} (v{{version}})"
       },
       "roughness": "Rugositat",

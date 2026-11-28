@@ -643,6 +643,7 @@ pub fn run() {
             render::plugins::list_render_plugins,
             render::plugins::install_render_plugin,
             render::plugins::set_render_plugin_enabled,
+            render::plugins::uninstall_render_plugin,
             render::plugins::get_render_plugin_panel,
             render::commands::subscribe_analytics,
             render::commands::generate_preview_for_path,

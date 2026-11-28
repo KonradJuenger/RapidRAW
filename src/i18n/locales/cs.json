@@ -242,6 +242,7 @@
       "renderPlugins": {
         "add": "Přidat efekt",
         "disabled": "Doplněk je vypnutý. Pro export jej zapněte v části Nainstalované doplňky nebo vypněte tento efekt.",
+        "enable": "Zapnout",
         "finishing": "Dokončení",
         "install": "Nainstalovat zásuvný modul",
         "manage": "Nainstalované doplňky",
@@ -253,8 +254,10 @@
         "rerollSeed": "Vygenerovat nové náhodné semínko",
         "sceneLinear": "Před mapováním tónů",
         "selectFiles": "Vyberte společně soubory plugin.json a effect.wgsl, případně také panel.html.",
-        "title": "Vykreslovací zásuvné moduly",
+        "title": "Doplňky",
         "unavailable": "Tato verze zásuvného modulu chybí.",
+        "uninstall": "Odinstalovat",
+        "uninstallMessage": "Odinstalovat {{name}} (v{{version}})? Nastavení zůstanou uložená u fotografií. Pro obnovení efektu znovu nainstalujte tuto verzi.",
         "versionLabel": "{{name}} (v{{version}})"
       },
       "roughness": "Drsnost",

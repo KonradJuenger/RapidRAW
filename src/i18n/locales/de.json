@@ -242,6 +242,7 @@
       "renderPlugins": {
         "add": "Effekt hinzufügen",
         "disabled": "Das Plugin ist deaktiviert. Aktiviere es unter Installierte Plugins oder schalte diesen Effekt vor dem Export aus.",
+        "enable": "Aktivieren",
         "finishing": "Nachbearbeitung",
         "install": "Plugin installieren",
         "manage": "Installierte Plugins",
@@ -253,8 +254,10 @@
         "rerollSeed": "Zufallswert neu erzeugen",
         "sceneLinear": "Vor dem Tone Mapping",
         "selectFiles": "Wähle plugin.json und effect.wgsl zusammen aus. Falls vorhanden, wähle auch panel.html aus.",
-        "title": "Render-Plugins",
+        "title": "Plugins",
         "unavailable": "Diese Plugin-Version fehlt.",
+        "uninstall": "Deinstallieren",
+        "uninstallMessage": "{{name}} (v{{version}}) deinstallieren? Die Einstellungen bleiben bei deinen Fotos gespeichert. Installiere diese Version erneut, um den Effekt wieder zu verwenden.",
         "versionLabel": "{{name}} (v{{version}})"
       },
       "roughness": "Rauheit",
