@@ -839,7 +839,7 @@ pub fn generate_single_thumbnail_and_cache(
     let target_width_small = settings.small_thumbnail_resolution.unwrap_or(480);
     let target_width_medium = settings.medium_thumbnail_resolution.unwrap_or(1280);
 
-    let generate = |plan| {
+    let generate = |plan: &RenderPlan| {
         generate_thumbnail_data(
             path_str,
             gpu_context,
