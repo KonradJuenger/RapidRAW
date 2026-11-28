@@ -42,6 +42,7 @@ pub struct PluginInfo {
     stage: Stage,
     parameters: Vec<Parameter>,
     uses_seed: bool,
+    digest: String,
     has_panel: bool,
     enabled: bool,
     controls: Vec<ControlGroup>,
@@ -57,6 +58,7 @@ impl From<&InstalledPlugin> for PluginInfo {
             stage: manifest.stage,
             parameters: manifest.parameters.clone(),
             uses_seed: manifest.uses_seed,
+            digest: plugin.digest.to_hex().to_string(),
             has_panel: manifest.panel.is_some(),
             enabled: plugin.is_enabled(),
             controls: manifest.controls.clone(),
@@ -226,12 +228,21 @@ impl InstalledPlugin {
 struct EffectInstance {
     plugin_id: String,
     version: u32,
+    digest: Option<String>,
     #[serde(default)]
     parameters: BTreeMap<String, f32>,
     #[serde(default)]
     curves: BTreeMap<String, Vec<CurvePoint>>,
     #[serde(default)]
     seed: u32,
+}
+
+impl EffectInstance {
+    fn matches_digest(&self, plugin: &InstalledPlugin) -> bool {
+        self.digest
+            .as_deref()
+            .is_none_or(|digest| digest == plugin.digest.to_hex().as_str())
+    }
 }
 
 #[derive(Clone, Default)]
@@ -749,7 +760,7 @@ pub fn fingerprints(adjustments: &Value) -> Vec<Option<blake3::Hash>> {
             let instance: EffectInstance = serde_json::from_value(value.clone()).ok()?;
             installed
                 .get(&(instance.plugin_id, instance.version))
-                .filter(|plugin| plugin.is_enabled())
+                .filter(|plugin| plugin.is_enabled() && instance.matches_digest(plugin))
                 .map(|plugin| plugin.digest)
         })
         .collect()
@@ -785,10 +796,13 @@ fn build_render_plan(
             Err(err) if strict => return Err(format!("Invalid saved plugin effect: {err}")),
             Err(_) => continue,
         };
-        let Some(plugin) = installed.get(&(instance.plugin_id.clone(), instance.version)) else {
+        let Some(plugin) = installed
+            .get(&(instance.plugin_id.clone(), instance.version))
+            .filter(|plugin| instance.matches_digest(plugin))
+        else {
             if strict {
                 return Err(format!(
-                    "Install render plugin {} v{} or disable its effect before exporting",
+                    "Install the matching package for render plugin {} v{} or disable its effect before exporting",
                     instance.plugin_id, instance.version
                 ));
             }
@@ -1178,6 +1192,29 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn saved_digest_must_match_the_installed_package() {
+        let registry = sample_registry();
+        let plugin = registry.values().next().unwrap();
+        let mut edit = json!({"pluginEffects": [{
+            "pluginId": plugin.manifest.id,
+            "version": plugin.manifest.version,
+            "digest": plugin.digest.to_hex().as_str(),
+        }]});
+        assert!(
+            !build_render_plan(&edit, true, &registry)
+                .unwrap()
+                .is_empty()
+        );
+        edit["pluginEffects"][0]["digest"] = json!("different package");
+        assert!(
+            build_render_plan(&edit, false, &registry)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(build_render_plan(&edit, true, &registry).is_err());
     }
 
     #[test]

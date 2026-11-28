@@ -43,6 +43,7 @@ export interface RenderPlugin {
   parameters: RenderPluginParameter[];
   controls?: RenderPluginControlGroup[];
   usesSeed: boolean;
+  digest: string;
   hasPanel: boolean;
   enabled: boolean;
 }
@@ -50,6 +51,7 @@ export interface RenderPlugin {
 export interface RenderPluginEffect {
   id: string;
   pluginId: string;
+  digest?: string;
   version: number;
   enabled: boolean;
   parameters: Record<string, number>;

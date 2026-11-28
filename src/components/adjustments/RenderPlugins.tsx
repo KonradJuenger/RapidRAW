@@ -48,13 +48,18 @@ export default function RenderPlugins({ effects = [], order, setAdjustments, onD
     () => new Map(plugins?.map((plugin) => [pluginKey(plugin.id, plugin.version), plugin])),
     [plugins],
   );
-  const pluginFor = (effect: RenderPluginEffect) => installed.get(pluginKey(effect.pluginId, effect.version));
+  const pluginFor = (effect: RenderPluginEffect) => {
+    const plugin = installed.get(pluginKey(effect.pluginId, effect.version));
+    return !effect.digest || effect.digest === plugin?.digest ? plugin : undefined;
+  };
   const stageOf = (effect: RenderPluginEffect) => pluginFor(effect)?.stage;
   const stageLabel = (stage: RenderPlugin['stage']) =>
     stage === 'sceneLinear'
       ? t('adjustments.effects.renderPlugins.sceneLinear')
       : t('adjustments.effects.renderPlugins.finishing');
-  const visibleEffects = Array.isArray(effects) ? effects : [];
+  const visibleEffects = Array.isArray(effects)
+    ? effects.filter((effect) => effect && typeof effect.pluginId === 'string')
+    : [];
   const groups = stageOrder.map((stage) => ({
     stage,
     effects: visibleEffects.filter((effect) => stageOf(effect) === stage),
@@ -191,6 +196,7 @@ export default function RenderPlugins({ effects = [], order, setAdjustments, onD
     const effect = {
       id: uuidv4(),
       pluginId: plugin.id,
+      digest: plugin.digest,
       version: plugin.version,
       enabled: true,
       parameters: Object.fromEntries(plugin.parameters.map((parameter) => [parameter.id, parameter.default])),
