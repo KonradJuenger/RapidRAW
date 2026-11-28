@@ -585,6 +585,7 @@ pub(crate) async fn export_images_impl(
                         }
                     };
                     hydrate_adjustments(&state, &mut js_adjustments);
+                    crate::render::plugins::resolve(&js_adjustments, true)?;
                     let fingerprint =
                         (on_conflict == ConflictAction::OverwriteIfChanged).then(|| {
                             export_records.fingerprint(

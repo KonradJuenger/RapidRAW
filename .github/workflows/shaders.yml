@@ -9,6 +9,7 @@ on:
       - 'src-tauri/src/render/**'
       - 'src-tauri/src/decode/**'
       - 'src-tauri/src/effects/**'
+      - 'examples/render-plugins/**'
       - 'src-tauri/Cargo.toml'
       - 'src-tauri/Cargo.lock'
       - '.github/workflows/shaders.yml'
@@ -18,6 +19,7 @@ on:
       - 'src-tauri/src/render/**'
       - 'src-tauri/src/decode/**'
       - 'src-tauri/src/effects/**'
+      - 'examples/render-plugins/**'
       - 'src-tauri/Cargo.toml'
       - 'src-tauri/Cargo.lock'
       - '.github/workflows/shaders.yml'
@@ -69,10 +71,15 @@ jobs:
             libgles2 \
             libgl1-mesa-dri
 
-      - name: Compile all shaders and pipelines
+      - name: Check shaders and render plugin output
         working-directory: src-tauri
         env:
           RAPIDRAW_SHADER_BACKENDS: ${{ matrix.backends }}
           EGL_PLATFORM: surfaceless
           WGPU_DX12_COMPILER: fxc
-        run: cargo test --lib shaders_compile_on_gpu_backends -- --nocapture
+        run: |
+          cargo test --lib render::gpu::shader_check:: -- --nocapture --test-threads=1
+
+      - name: Test render plugin packages
+        working-directory: src-tauri
+        run: cargo test --lib render::plugins::tests

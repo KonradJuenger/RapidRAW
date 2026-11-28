@@ -197,6 +197,7 @@ struct AllAdjustments {
     tile_offset_x: u32,
     tile_offset_y: u32,
     mask_atlas_cols: u32,
+    // RENDER_PLUGIN_PARAMETERS
 }
 
 struct HslRange {
@@ -2078,6 +2079,7 @@ fn main(
 
     let absolute_coord = id.xy + vec2<u32>(adjustments.tile_offset_x, adjustments.tile_offset_y);
     let absolute_coord_i = vec2<i32>(absolute_coord);
+    // RENDER_PLUGIN_COORDINATE
 
     let ca_rc = adjustments.global.chromatic_aberration_red_cyan;
     let ca_by = adjustments.global.chromatic_aberration_blue_yellow;
@@ -2340,6 +2342,7 @@ fn main(
         }
     }
 
+    // RENDER_PLUGIN_SCENE_LINEAR
     let default_tonemapped = display_transform(composite_rgb_linear);
     var base_srgb: vec3<f32>;
     let is_scene_lut = (has_feature(F_LUT) && adjustments.global.has_lut == 1u && adjustments.global.lut_is_scene_referred == 1u);
@@ -2395,6 +2398,7 @@ fn main(
         final_rgb += vec3<f32>(grained - luma);
     }
 
+    // RENDER_PLUGIN_FINISHING
     final_rgb = output_transform(final_rgb);
 
     if (adjustments.global.show_clipping == 1u) {

@@ -135,7 +135,15 @@ pub fn run() {
     let is_headless = matches!(launch_req, LaunchRequest::HeadlessExport(_));
 
     #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(unused_mut))]
-    let mut builder = tauri::Builder::default();
+    let mut builder =
+        tauri::Builder::default().invoke_system(include_str!("app/tauri_ipc.js").replace(
+            "__RAPIDRAW_ANDROID__",
+            if cfg!(target_os = "android") {
+                "true"
+            } else {
+                "false"
+            },
+        ));
 
     #[cfg(target_os = "linux")]
     {
@@ -254,6 +262,7 @@ pub fn run() {
 
             let app_handle = app.handle().clone();
             crate::render::gpu::context::register_app_handle(&app_handle);
+            render::plugins::load_installed(&app_handle);
             adjustments::develop_defaults::refresh(&app_handle);
 
             if !is_headless {
@@ -631,6 +640,10 @@ pub fn run() {
             render::gpu::fallback::get_gpu_fallbacks,
             render::gpu::fallback::reset_gpu_fallback,
             render::commands::apply_adjustments,
+            render::plugins::list_render_plugins,
+            render::plugins::install_render_plugin,
+            render::plugins::set_render_plugin_enabled,
+            render::plugins::get_render_plugin_panel,
             render::commands::subscribe_analytics,
             render::commands::generate_preview_for_path,
             library::presets::generate_preset_preview,

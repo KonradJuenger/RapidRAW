@@ -1,5 +1,9 @@
+use crate::app::state::GpuImageEntry;
 use crate::render::gpu::context::GpuContext;
-use crate::render::gpu::processor::GpuProcessor;
+use crate::render::gpu::processor::{
+    GpuProcessor, RenderOutputPrecision, RenderRequest, RenderedPixels,
+};
+use image::{DynamicImage, Rgb, RgbImage};
 use std::sync::{Arc, Mutex};
 
 enum CheckError {
@@ -7,7 +11,7 @@ enum CheckError {
     Failed(String),
 }
 
-fn check(backend: &str) -> Result<String, CheckError> {
+fn check(backend: &str, plugin_test: bool) -> Result<String, CheckError> {
     let backends = match backend.to_ascii_lowercase().as_str() {
         "vulkan" => wgpu::Backends::VULKAN,
         "gl" => wgpu::Backends::GL,
@@ -65,17 +69,25 @@ fn check(backend: &str) -> Result<String, CheckError> {
         compute: Default::default(),
     };
 
-    GpuProcessor::new(context, 512, 512)
-        .map_err(CheckError::Failed)?
-        .warm_all_shaders();
-    crate::render::gpu::compute::ComputePipelines::new(&device).warm(&device);
-    let decode_errors = [
-        crate::decode::demosaic::warm(&device),
-        crate::decode::develop::warm(&device),
-    ]
-    .into_iter()
-    .filter_map(|built| built.err().map(|e| e.to_string()));
-    crate::render::gpu::display::warm_display_pipelines(&device);
+    let processor = GpuProcessor::new(context.clone(), 512, 512).map_err(CheckError::Failed)?;
+    let mut decode_errors = Vec::new();
+    let description = if plugin_test {
+        check_plugin_output(&context, &processor).map_err(CheckError::Failed)?;
+        "both plugin stages rendered at all precisions"
+    } else {
+        processor.warm_all_shaders();
+        crate::render::gpu::compute::ComputePipelines::new(&device).warm(&device);
+        decode_errors.extend(
+            [
+                crate::decode::demosaic::warm(&device),
+                crate::decode::develop::warm(&device),
+            ]
+            .into_iter()
+            .filter_map(|built| built.err().map(|e| e.to_string())),
+        );
+        crate::render::gpu::display::warm_display_pipelines(&device);
+        "all shaders and pipelines compiled"
+    };
     let _ = device.poll(wgpu::PollType::Wait {
         submission_index: None,
         timeout: None,
@@ -85,10 +97,7 @@ fn check(backend: &str) -> Result<String, CheckError> {
     errors.extend(decode_errors);
     let adapter_name = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
     if errors.is_empty() {
-        Ok(format!(
-            "{}: all shaders and pipelines compiled",
-            adapter_name
-        ))
+        Ok(format!("{adapter_name}: {description}"))
     } else {
         Err(CheckError::Failed(format!(
             "{}:\n{}",
@@ -96,6 +105,73 @@ fn check(backend: &str) -> Result<String, CheckError> {
             errors.join("\n\n")
         )))
     }
+}
+
+fn check_plugin_output(context: &GpuContext, processor: &GpuProcessor) -> Result<(), String> {
+    let size = 32;
+    let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(size, size, Rgb([128; 3])));
+    let slot = crate::render::gpu::compute::upload_image(context, &image);
+    let guided = processor.build_guided_coeffs(&slot.view, size, size, 0);
+    let input = GpuImageEntry {
+        id: 0,
+        texture: slot.texture,
+        texture_view: slot.view,
+        gf_coeffs_view: guided.coeffs,
+        tone_base_view: guided.tone_base,
+        haze_view: guided.haze,
+        airlight_view: guided.airlight,
+        is_raw: 0,
+        width: size,
+        height: size,
+        transform_key: 0,
+        source_identity: 0,
+    };
+    let mask = processor.mask_view(&[], size, size, None);
+    let clean = crate::render::plugins::resolve(&serde_json::Value::Null, false)?;
+    let noise = crate::render::plugins::sample_plan();
+    let plugins = crate::render::plugins::sample_cross_stage_plan();
+    for precision in [
+        RenderOutputPrecision::EightBit,
+        RenderOutputPrecision::SixteenBit,
+        RenderOutputPrecision::Float,
+    ] {
+        let render = |plan: &crate::render::plugins::RenderPlan| {
+            let adjustment_values = serde_json::json!({});
+            let pipeline = super::plugin_pipeline::prepare(context, plan, precision, false, || {})?;
+            let (pixels, ..) = processor.run(
+                &input,
+                &mask,
+                RenderRequest {
+                    adjustments: crate::render::uniforms::get_all_adjustments_from_json(
+                        &adjustment_values,
+                        false,
+                        crate::decode::as_shot::AsShot::reference(),
+                        Default::default(),
+                    ),
+                    mask_bitmaps: &[],
+                    mask_cache_key: None,
+                    lut: None,
+                    roi: None,
+                    hsl_probe: false,
+                    motion_blur: Default::default(),
+                },
+                pipeline.map(|pipeline| (plan.uniforms.as_slice(), pipeline)),
+                false,
+                precision,
+            )?;
+            Ok::<Vec<u16>, String>(match pixels {
+                RenderedPixels::U8(data) => data.into_iter().map(u16::from).collect(),
+                RenderedPixels::U16(data) => data,
+            })
+        };
+        let base = render(&clean)?;
+        let noisy = render(&noise)?;
+        let effect = render(&plugins)?;
+        if noisy == base || noisy == effect || effect != render(&plugins)? {
+            return Err("Both plugin stages should change the rendered pixels reproducibly".into());
+        }
+    }
+    Ok(())
 }
 
 fn default_backend() -> &'static str {
@@ -110,13 +186,22 @@ fn default_backend() -> &'static str {
 
 #[test]
 fn shaders_compile_on_gpu_backends() {
+    check_backends(false);
+}
+
+#[test]
+fn plugin_effects_render_on_gpu_backends() {
+    check_backends(true);
+}
+
+fn check_backends(plugin_test: bool) {
     let requested = std::env::var("RAPIDRAW_SHADER_BACKENDS").ok();
     let backends = requested
         .clone()
         .unwrap_or_else(|| default_backend().to_string());
     let mut failures = Vec::new();
     for backend in backends.split_whitespace() {
-        match check(backend) {
+        match check(backend, plugin_test) {
             Ok(report) => println!("[{}] {}", backend, report),
             Err(CheckError::NoAdapter(reason)) if requested.is_none() => {
                 println!("[{}] skipped, no adapter: {}", backend, reason);

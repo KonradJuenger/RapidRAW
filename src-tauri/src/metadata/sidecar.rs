@@ -84,6 +84,9 @@ pub fn is_image_edited(
     if is_unedited(adj) || adj.as_object().is_none() {
         return false;
     }
+    if crate::render::plugins::has_active(adj) {
+        return true;
+    }
 
     let develop_defaults = crate::adjustments::develop_defaults::overlay(source_path);
     if !develop_defaults.is_empty() && is_default_adjustments(adj, source_path) {

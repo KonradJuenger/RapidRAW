@@ -10,6 +10,7 @@ use crate::render::cache_utils::{
 };
 use crate::render::gpu::context::get_or_init_gpu_context;
 use crate::render::gpu::display::{self, DisplayLayer};
+use crate::render::gpu::plugin_pipeline;
 use crate::render::options::{RenderOptions, resolve_render_options};
 use crate::render::preview::{EditorRender, prepare_preview_source};
 use crate::render::source::RenderSource;
@@ -284,6 +285,7 @@ fn process_preview_job(
                 precision: display::frame_precision(render.output_space, render.headroom),
             }),
             analytics_config,
+            &loaded_image.path,
         );
 
     let deliver_to_viewer = |jpeg_bytes: Option<&[u8]>| {
@@ -298,6 +300,12 @@ fn process_preview_job(
         target == PreviewTarget::Viewer
     };
 
+    if final_processed_image_result
+        .as_ref()
+        .is_err_and(|error| error == plugin_pipeline::PENDING)
+    {
+        return Err(plugin_pipeline::PENDING.into());
+    }
     if let Ok(final_processed_image) = final_processed_image_result {
         if use_wgpu_renderer {
             if deliver_to_viewer(None) {
@@ -490,6 +498,11 @@ fn run_editor_job(app_handle: &tauri::AppHandle, job: PreviewJob) {
                 crate::platform::viewer_window::schedule_viewer_render(app_handle);
             }
         }
+        Err(e) if e == plugin_pipeline::PENDING => {
+            // Leave the current frame in place. The compiler queues a new render
+            // after it releases the pending pipeline.
+            let _ = responder.send(Vec::new());
+        }
         Err(e) => {
             log::error!("Preview worker error: {}", e);
         }
@@ -517,7 +530,9 @@ fn run_viewer_job(app_handle: &tauri::AppHandle) {
             PreviewTarget::Viewer,
         )
     });
-    if let Err(e) = result {
+    if let Err(e) = result
+        && e != plugin_pipeline::PENDING
+    {
         log::error!("Viewer preview error: {}", e);
     }
 }

@@ -2,6 +2,7 @@ import { Crop } from 'react-image-crop';
 import { v4 as uuidv4 } from 'uuid';
 import { SubMask, SubMaskMode } from '../types/masks';
 import type { AdjustmentLayout, AppSettings } from '../types/settings';
+import type { RenderPluginEffect } from '../types/renderPlugins';
 import type { WhiteBalance } from './whiteBalance';
 import defaultAdjustments from './defaultAdjustments.json';
 import type { ParseKeys } from 'i18next';
@@ -302,6 +303,7 @@ export interface ParametricCurve {
 
 export interface Adjustments {
   activeTools: ActiveTools;
+  pluginEffects?: RenderPluginEffect[];
   [index: string]: any;
   aiDenoiseAmount: number;
   aiDenoiseDetail: number;
@@ -791,7 +793,7 @@ export const normalizeLoadedAdjustments = (loadedAdjustments: Adjustments): any 
           ? deepCloneParametric(containerAdjustments.parametricCurve)
           : getDefaultParametricCurve(),
         curveMode: containerAdjustments.curveMode || INITIAL_MASK_ADJUSTMENTS.curveMode,
-        activeTools: getActiveTools(containerAdjustments),
+        activeTools: getActiveTools(containerAdjustments, false),
         sectionVisibility: undefined,
         sharpnessThreshold: containerAdjustments.sharpnessThreshold ?? INITIAL_MASK_ADJUSTMENTS.sharpnessThreshold,
       },
@@ -1011,6 +1013,7 @@ export const ADJUSTMENT_GROUPS: Record<string, AdjustmentGroup[]> = {
       ],
     },
     { label: 'modals.copyPaste.groups.grain', keys: [Effect.GrainAmount, Effect.GrainRoughness, Effect.GrainSize] },
+    { label: 'adjustments.effects.renderPlugins.title', keys: ['pluginEffects'] },
     {
       label: 'modals.copyPaste.groups.halationGlow',
       keys: [CreativeAdjustment.GlowAmount, CreativeAdjustment.HalationAmount, CreativeAdjustment.FlareAmount],
@@ -1254,6 +1257,7 @@ export const ADJUSTMENT_SECTIONS: Sections = {
     Effect.MotionBlurHighlights,
     Effect.MotionBlurLayer,
     Effect.MotionBlurType,
+    'pluginEffects',
   ],
 };
 
@@ -1358,6 +1362,7 @@ export const ADJUSTMENT_SECTION_TOOLS: Record<string, Array<AdjustmentSectionToo
     { id: 'vignette', label: 'adjustments.effects.vignette' },
     { id: 'motionBlur', label: 'adjustments.effects.motionBlur' },
     { id: 'grain', label: 'adjustments.effects.grain' },
+    { id: 'renderPlugins', label: 'adjustments.effects.renderPlugins.title' },
   ],
 };
 
@@ -1385,37 +1390,45 @@ export const withToolCollapsed = (settings: AppSettings, id: string, isCollapsed
   });
 };
 
-const getToolIds = (id: string): Array<string> => {
+export const hasRenderPluginEffects = (adjustments: Pick<Adjustments, 'pluginEffects'>): boolean =>
+  Array.isArray(adjustments.pluginEffects) && adjustments.pluginEffects.length > 0;
+
+const getToolIds = (id: string, includeRenderPlugins: boolean): Array<string> => {
   const expand = (tool: AdjustmentSectionTool) => tool.subTools ?? [tool.id];
   const sectionTools = ADJUSTMENT_SECTION_TOOLS[id];
   if (sectionTools) {
-    return sectionTools.flatMap(expand);
+    return sectionTools.filter((tool) => includeRenderPlugins || tool.id !== 'renderPlugins').flatMap(expand);
   }
   const tool = ADJUSTMENT_TOOLS_BY_ID[id];
   return tool ? expand(tool) : [id];
 };
 
-export const isToolActive = (activeTools: ActiveTools, id: string): boolean =>
-  getToolIds(id).some((tool) => activeTools[tool] !== false);
+export const isToolActive = (activeTools: ActiveTools, id: string, includeRenderPlugins = true): boolean =>
+  getToolIds(id, includeRenderPlugins).some((tool) => activeTools[tool] !== false);
 
-export const setToolActive = (activeTools: ActiveTools, id: string, active: boolean): ActiveTools => ({
+export const setToolActive = (
+  activeTools: ActiveTools,
+  id: string,
+  active: boolean,
+  includeRenderPlugins = true,
+): ActiveTools => ({
   ...activeTools,
-  ...Object.fromEntries(getToolIds(id).map((tool) => [tool, active])),
+  ...Object.fromEntries(getToolIds(id, includeRenderPlugins).map((tool) => [tool, active])),
 });
 
-export const toggleToolActive = (activeTools: ActiveTools, id: string): ActiveTools =>
-  setToolActive(activeTools, id, !isToolActive(activeTools, id));
+export const toggleToolActive = (activeTools: ActiveTools, id: string, includeRenderPlugins = true): ActiveTools =>
+  setToolActive(activeTools, id, !isToolActive(activeTools, id, includeRenderPlugins), includeRenderPlugins);
 
 interface ToolStateSource {
   activeTools?: ActiveTools;
   sectionVisibility?: Record<string, boolean>;
 }
 
-export const getActiveTools = (adjustments: ToolStateSource): ActiveTools =>
+export const getActiveTools = (adjustments: ToolStateSource, includeRenderPlugins = true): ActiveTools =>
   adjustments.activeTools ??
   Object.entries(adjustments.sectionVisibility ?? {})
     .filter(([, visible]) => !visible)
-    .reduce((activeTools, [id]) => setToolActive(activeTools, id, false), {});
+    .reduce((activeTools, [id]) => setToolActive(activeTools, id, false, includeRenderPlugins), {});
 
 export const mergeActiveTools = (base: ToolStateSource, overrides: ToolStateSource): ActiveTools => ({
   ...getActiveTools(base),

@@ -2085,7 +2085,7 @@ function SettingsPanel({
     (id: string) => {
       setMaskContainerAdjustments((cur: Adjustments) => ({
         ...cur,
-        activeTools: toggleToolActive(getActiveTools(cur), id),
+        activeTools: toggleToolActive(getActiveTools(cur, false), id, false),
       }));
     },
     [setMaskContainerAdjustments],
@@ -2115,7 +2115,7 @@ function SettingsPanel({
       setMaskContainerAdjustments((prev: any) => ({
         ...prev,
         ...copiedSectionAdjustments.values,
-        activeTools: setToolActive(getActiveTools(prev), sectionName, true),
+        activeTools: setToolActive(getActiveTools(prev, false), sectionName, true, false),
       }));
     };
 
@@ -2129,7 +2129,7 @@ function SettingsPanel({
       setMaskContainerAdjustments((prev: any) => ({
         ...prev,
         ...resetValues,
-        activeTools: setToolActive(getActiveTools(prev), sectionName, true),
+        activeTools: setToolActive(getActiveTools(prev, false), sectionName, true, false),
       }));
     };
 
@@ -2165,7 +2165,7 @@ function SettingsPanel({
   const containerActiveTools = displayContainer.adjustments.activeTools;
   const containerSectionVisibility = displayContainer.adjustments.sectionVisibility;
   const activeTools = useMemo(
-    () => getActiveTools({ activeTools: containerActiveTools, sectionVisibility: containerSectionVisibility }),
+    () => getActiveTools({ activeTools: containerActiveTools, sectionVisibility: containerSectionVisibility }, false),
     [containerActiveTools, containerSectionVisibility],
   );
   const visibleSections = getVisibleAdjustmentSections(appSettings?.adjustmentLayout);
@@ -2410,7 +2410,7 @@ function SettingsPanel({
               key={sectionName}
               title={title}
               isOpen={collapsibleState[sectionName]}
-              isContentVisible={isToolActive(activeTools, sectionName)}
+              isContentVisible={isToolActive(activeTools, sectionName, false)}
               onToggle={() => handleToggleSection(sectionName)}
               onToggleVisibility={() => handleToggleVisibility(sectionName)}
               onContextMenu={(e: any) => handleSectionContextMenu(e, sectionName)}

@@ -14,10 +14,11 @@ use crate::render::geometry::{
     Crop, apply_coarse_rotation, get_geometry_params_from_json, is_geometry_identity,
 };
 use crate::render::gpu::context::{GpuContext, get_or_init_gpu_context};
-use crate::render::gpu::output::process_and_get_dynamic_image;
+use crate::render::gpu::output::render_thumbnail;
 use crate::render::gpu::processor::RenderRequest;
 use crate::render::image_processing::{apply_cpu_default_raw_processing, apply_exposure};
 use crate::render::options::{resolve_render_options, resolve_tonemapper_override};
+use crate::render::plugins::{self, RenderPlan};
 use crate::render::preview::cached_patched_image;
 use crate::render::source::{Frame, RenderSource, SourceTransform};
 use crate::render::uniforms::get_all_adjustments_from_json;
@@ -87,6 +88,7 @@ fn thumbnail_render_key(settings: &AppSettings, is_raw: bool) -> String {
 fn compute_thumbnail_cache_hash(
     path_str: &str,
     adjustments_bytes: &[u8],
+    plugins: &RenderPlan,
     settings: &AppSettings,
 ) -> Option<String> {
     let (source_path, _) = parse_virtual_path(path_str);
@@ -105,6 +107,12 @@ fn compute_thumbnail_cache_hash(
     hasher.update(&img_mod_time.to_le_bytes());
     hasher.update(adjustments_bytes);
     hasher.update(render_key.as_bytes());
+    if !plugins.is_empty() {
+        hasher.update(b"render plugin thumbnail v2");
+        for fingerprint in plugins.fingerprints() {
+            hasher.update(fingerprint.as_bytes());
+        }
+    }
     Some(hasher.finalize().to_hex().to_string())
 }
 
@@ -197,22 +205,10 @@ fn try_load_embedded_raw_preview(source_path: &Path, target_res: u32) -> Option<
     }
 }
 
-pub fn generate_thumbnail_data(
-    path_str: &str,
-    gpu_context: Option<&GpuContext>,
-    preloaded_image: Option<&DynamicImage>,
-    app_handle: &AppHandle,
-) -> anyhow::Result<DynamicImage> {
-    let metadata = read_thumbnail_metadata(path_str, app_handle);
-    let settings = load_settings(app_handle.clone()).unwrap_or_default();
-    generate_thumbnail_data_with_metadata(
-        path_str,
-        gpu_context,
-        preloaded_image,
-        app_handle,
-        metadata.as_ref(),
-        &settings,
-        None,
+fn thumbnail_plugins(metadata: Option<&ImageMetadata>) -> Result<RenderPlan, String> {
+    plugins::resolve(
+        metadata.map_or(&serde_json::Value::Null, |meta| &meta.adjustments),
+        false,
     )
 }
 
@@ -255,12 +251,14 @@ fn resolve_unedited_metadata(metadata: &mut Option<ImageMetadata>, path_str: &st
     true
 }
 
-fn generate_thumbnail_data_with_metadata(
+#[allow(clippy::too_many_arguments)]
+fn generate_thumbnail_data(
     path_str: &str,
     gpu_context: Option<&GpuContext>,
     preloaded_image: Option<&DynamicImage>,
     app_handle: &AppHandle,
     metadata: Option<&ImageMetadata>,
+    plugins: &RenderPlan,
     settings: &AppSettings,
     before_decode: Option<&dyn Fn()>,
 ) -> anyhow::Result<DynamicImage> {
@@ -281,7 +279,12 @@ fn generate_thumbnail_data_with_metadata(
                 && is_default_adjustments(adjustments, &source_path))
     };
 
-    if is_raw && preloaded_image.is_none() && !always_decode_raw && untouched() {
+    if plugins.is_empty()
+        && is_raw
+        && preloaded_image.is_none()
+        && !always_decode_raw
+        && untouched()
+    {
         let target_res = settings.medium_thumbnail_resolution.unwrap_or(1280);
         if let Some(preview) = try_load_embedded_raw_preview(&source_path, target_res) {
             return Ok(preview);
@@ -498,7 +501,7 @@ fn generate_thumbnail_data_with_metadata(
         let lut = lut_path
             .and_then(|p| crate::adjustments::lut_processing::get_or_load_lut(&state, p).ok());
 
-        let processed_image = process_and_get_dynamic_image(
+        let processed_image = render_thumbnail(
             context,
             &state,
             &source,
@@ -523,7 +526,7 @@ fn generate_thumbnail_data_with_metadata(
                     },
                 ),
             },
-            "generate_thumbnail_data",
+            plugins,
         );
         return processed_image.map_err(|e| anyhow::anyhow!(e));
     }
@@ -674,7 +677,9 @@ pub fn generate_single_thumbnail_and_cache(
         return remote.map(|(small, medium)| (small, medium, rating, is_edited));
     }
 
-    let cache_hash = compute_thumbnail_cache_hash(path_str, &adjustments_bytes, settings)?;
+    let plugins = thumbnail_plugins(metadata.as_ref()).ok()?;
+    let cache_hash =
+        compute_thumbnail_cache_hash(path_str, &adjustments_bytes, &plugins, settings)?;
 
     let small_path = thumb_cache_dir.join(format!("{}_small.jpg", cache_hash));
     let medium_path = thumb_cache_dir.join(format!("{}_medium.jpg", cache_hash));
@@ -689,21 +694,21 @@ pub fn generate_single_thumbnail_and_cache(
         ));
     }
 
-    if is_cloud_placeholder(&source_path) {
+    if is_cloud_placeholder(&source_path) || (gpu_context.is_none() && !plugins.is_empty()) {
         return None;
     }
 
     let target_width_small = settings.small_thumbnail_resolution.unwrap_or(480);
     let target_width_medium = settings.medium_thumbnail_resolution.unwrap_or(1280);
 
-    let current_settings = load_settings(app_handle.clone()).unwrap_or_default();
-    let thumb_result = generate_thumbnail_data_with_metadata(
+    let thumb_result = generate_thumbnail_data(
         path_str,
         gpu_context,
         preloaded_image,
         app_handle,
         metadata.as_ref(),
-        &current_settings,
+        &plugins,
+        settings,
         before_decode,
     );
 
@@ -959,20 +964,6 @@ pub fn clear_thumbnail_cache(app_handle: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-pub fn get_cache_key_hash(path_str: &str, settings: &AppSettings) -> Option<String> {
-    let (_, sidecar_path) = parse_virtual_path(path_str);
-
-    let mut metadata = fs::read_to_string(&sidecar_path)
-        .ok()
-        .and_then(|content| crate::metadata::sidecar::parse_sidecar(&content));
-    let mut adjustments_bytes = metadata_adjustments_bytes(&metadata);
-    if resolve_unedited_metadata(&mut metadata, path_str) {
-        adjustments_bytes = metadata_adjustments_bytes(&metadata);
-    }
-
-    compute_thumbnail_cache_hash(path_str, &adjustments_bytes, settings)
-}
-
 pub fn get_cached_or_generate_thumbnail_image(
     path_str: &str,
     app_handle: &AppHandle,
@@ -983,8 +974,25 @@ pub fn get_cached_or_generate_thumbnail_image(
     let settings = load_settings(app_handle.clone()).unwrap_or_default();
     let target_width_small = settings.small_thumbnail_resolution.unwrap_or(480);
     let target_width_medium = settings.medium_thumbnail_resolution.unwrap_or(1280);
+    let metadata = read_thumbnail_metadata(path_str, app_handle);
+    let adjustments_bytes = metadata_adjustments_bytes(&metadata);
+    let plugins = thumbnail_plugins(metadata.as_ref()).map_err(anyhow::Error::msg)?;
+    let generate = || {
+        generate_thumbnail_data(
+            path_str,
+            gpu_context,
+            None,
+            app_handle,
+            metadata.as_ref(),
+            &plugins,
+            &settings,
+            None,
+        )
+    };
 
-    if let Some(cache_hash) = get_cache_key_hash(path_str, &settings) {
+    if let Some(cache_hash) =
+        compute_thumbnail_cache_hash(path_str, &adjustments_bytes, &plugins, &settings)
+    {
         let cache_path = thumb_cache_dir.join(format!("{}_medium.jpg", cache_hash));
 
         if cache_path.exists() {
@@ -998,11 +1006,13 @@ pub fn get_cached_or_generate_thumbnail_image(
             );
         }
 
-        let thumb_image = generate_thumbnail_data(path_str, gpu_context, None, app_handle)?;
-        if let (Ok(small_data), Ok(medium_data)) = (
-            encode_thumbnail(&thumb_image, target_width_small),
-            encode_thumbnail(&thumb_image, target_width_medium),
-        ) {
+        let thumb_image = generate()?;
+        if (gpu_context.is_some() || plugins.is_empty())
+            && let (Ok(small_data), Ok(medium_data)) = (
+                encode_thumbnail(&thumb_image, target_width_small),
+                encode_thumbnail(&thumb_image, target_width_medium),
+            )
+        {
             let _ = fs::write(
                 thumb_cache_dir.join(format!("{}_small.jpg", cache_hash)),
                 &small_data,
@@ -1018,7 +1028,7 @@ pub fn get_cached_or_generate_thumbnail_image(
 
         Ok(thumb_image)
     } else {
-        generate_thumbnail_data(path_str, gpu_context, None, app_handle)
+        generate()
     }
 }
 

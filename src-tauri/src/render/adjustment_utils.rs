@@ -334,6 +334,7 @@ const LEGACY_SECTION_TOOLS: &[(&str, &[&str])] = &[
             "lut",
             "vignette",
             "grain",
+            "renderPlugins",
         ],
     ),
 ];

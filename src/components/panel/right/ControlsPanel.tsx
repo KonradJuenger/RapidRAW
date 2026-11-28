@@ -14,9 +14,9 @@ import {
   ADJUSTMENT_SECTIONS,
   getActiveTools,
   getVisibleAdjustmentSections,
+  hasRenderPluginEffects,
   isToolActive,
   setToolActive,
-  toggleToolActive,
 } from '../../../utils/adjustments';
 import { useContextMenu } from '../../../context/ContextMenuContext';
 import { OPTION_SEPARATOR, Orientation } from '../../../types/ui';
@@ -67,6 +67,7 @@ export default function Controls() {
   const {
     activeToolsState,
     sectionVisibility,
+    hasPlugins,
     copiedSectionAdjustments,
     selectedImage,
     isWbPickerActive,
@@ -77,6 +78,7 @@ export default function Controls() {
     useShallow((state) => ({
       activeToolsState: state.adjustments.activeTools,
       sectionVisibility: state.adjustments.sectionVisibility,
+      hasPlugins: hasRenderPluginEffects(state.adjustments),
       copiedSectionAdjustments: state.copiedSectionAdjustments,
       selectedImage: state.selectedImage,
       isWbPickerActive: state.isWbPickerActive,
@@ -116,10 +118,13 @@ export default function Controls() {
 
   const handleToggleVisibility = useCallback(
     (id: string) => {
-      setAdjustments((prev: Adjustments) => ({
-        ...prev,
-        activeTools: toggleToolActive(getActiveTools(prev), id),
-      }));
+      setAdjustments((prev: Adjustments) => {
+        const tools = getActiveTools(prev);
+        return {
+          ...prev,
+          activeTools: setToolActive(tools, id, !isToolActive(tools, id, hasRenderPluginEffects(prev))),
+        };
+      });
     },
     [setAdjustments],
   );
@@ -301,7 +306,7 @@ export default function Controls() {
             return (
               <div className="shrink-0 group" key={sectionName}>
                 <CollapsibleSection
-                  isContentVisible={isToolActive(activeTools, sectionName)}
+                  isContentVisible={isToolActive(activeTools, sectionName, hasPlugins)}
                   isOpen={collapsibleSectionsState[sectionName as keyof typeof collapsibleSectionsState]}
                   onContextMenu={(e: any) => handleSectionContextMenu(e, sectionName)}
                   onToggle={() => handleToggleSection(sectionName)}

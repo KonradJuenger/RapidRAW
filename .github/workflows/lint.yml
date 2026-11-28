@@ -28,6 +28,9 @@ jobs:
       - name: Type Check
         run: npm run typecheck
 
+      - name: Test native IPC transport
+        run: node --test src-tauri/tests/tauri-ipc.test.mjs
+
       - name: Check Formatting
         run: npm run format:check
         continue-on-error: true

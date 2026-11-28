@@ -10,9 +10,7 @@ use crate::adjustments::lut_processing::Lut;
 use crate::app::state::{AnalyticsConfig, AnalyticsJob, GpuImageEntry};
 use crate::render::analytics::{AnalyticsFrame, AnalyticsPixels};
 use crate::render::gpu::context::GpuContext;
-use crate::render::gpu::pipelines::{
-    ALL_SHADER_FEATURES, GpuPipelines, HighPrecisionPipeline, output_shader_source, shader_features,
-};
+use crate::render::gpu::pipelines::{ALL_SHADER_FEATURES, GpuPipelines, shader_features};
 use crate::render::uniforms::{AllAdjustments, MAX_MASKS};
 
 #[derive(Clone, Copy, Debug)]
@@ -196,6 +194,7 @@ pub struct GpuProcessor {
     high_precision_tile: std::sync::Mutex<Option<Arc<HighPrecisionTile>>>,
     tile_output_size: wgpu::Extent3d,
     adjustments_buffer: wgpu::Buffer,
+    plugin_buffer: std::sync::Mutex<Option<wgpu::Buffer>>,
     mask_cache: std::sync::Mutex<Option<MaskCache>>,
     motion_cache: std::sync::Mutex<Vec<(u64, Arc<MotionBlurred>)>>,
     motion_grain: std::sync::Mutex<Vec<(u64, f32)>>,
@@ -369,11 +368,7 @@ pub const GPU_SOURCE_CACHE_ENTRIES: usize = 2;
 impl GpuProcessor {
     pub fn new(context: GpuContext, max_width: u32, max_height: u32) -> Result<Self, String> {
         let device = &context.device;
-        let pipelines = Arc::clone(
-            context
-                .pipelines
-                .get_or_init(|| Arc::new(GpuPipelines::new(device))),
-        );
+        let pipelines = Arc::clone(context.pipelines());
         crate::render::gpu::fallback::gpu_started(context.backend);
 
         let blur_params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -453,6 +448,7 @@ impl GpuProcessor {
             high_precision_tile: std::sync::Mutex::new(None),
             tile_output_size: clamped_tile_size,
             adjustments_buffer,
+            plugin_buffer: Default::default(),
             mask_cache: std::sync::Mutex::new(None),
             motion_cache: std::sync::Mutex::new(Vec::new()),
             motion_grain: std::sync::Mutex::new(Vec::new()),
@@ -1176,7 +1172,9 @@ impl GpuProcessor {
         features: u32,
     ) -> wgpu::ComputePipeline {
         let (generic, shader, layout) = if precision.is_high() {
-            let hp = self.high_precision_pipeline(precision);
+            let hp = self
+                .pipelines
+                .high_precision_pipeline(&self.context.device, precision);
             (&hp.pipeline, &hp.shader, &hp.layout)
         } else {
             (
@@ -1285,8 +1283,12 @@ impl GpuProcessor {
 
     #[cfg(test)]
     pub(crate) fn warm_all_shaders(&self) {
-        let sixteen_bit = self.high_precision_pipeline(RenderOutputPrecision::SixteenBit);
-        let float = self.high_precision_pipeline(RenderOutputPrecision::Float);
+        let sixteen_bit = self
+            .pipelines
+            .high_precision_pipeline(&self.context.device, RenderOutputPrecision::SixteenBit);
+        let float = self
+            .pipelines
+            .high_precision_pipeline(&self.context.device, RenderOutputPrecision::Float);
         self.hsl_probe_pipeline();
         self.pipelines.motion_blur.get_or_init(|| {
             crate::effects::motion_blur::MotionBlurPipelines::new(&self.context.device)
@@ -1326,53 +1328,6 @@ impl GpuProcessor {
                         });
             }
         }
-    }
-
-    fn high_precision_pipeline(&self, precision: RenderOutputPrecision) -> &HighPrecisionPipeline {
-        let slot = if precision == RenderOutputPrecision::SixteenBit {
-            &self.pipelines.sixteen_bit_pipeline
-        } else {
-            &self.pipelines.float_pipeline
-        };
-        slot.get_or_init(|| {
-            let device = &self.context.device;
-            let mut entries = self.pipelines.main_bgl_entries.clone();
-            entries[1].ty = wgpu::BindingType::StorageTexture {
-                access: wgpu::StorageTextureAccess::WriteOnly,
-                format: precision.texture_format(),
-                view_dimension: wgpu::TextureViewDimension::D2,
-            };
-            let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("High Precision Main BGL"),
-                entries: &entries,
-            });
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("High Precision Pipeline Layout"),
-                bind_group_layouts: &[Some(&bgl)],
-                immediate_size: 0,
-            });
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("High Precision Image Processing Shader"),
-                source: wgpu::ShaderSource::Wgsl(output_shader_source(precision).into()),
-            });
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("High Precision Compute Pipeline"),
-                layout: Some(&layout),
-                module: &shader,
-                entry_point: Some("main"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[("HIGH_PRECISION_OUTPUT", 1.0)],
-                    ..Default::default()
-                },
-                cache: None,
-            });
-            HighPrecisionPipeline {
-                bgl,
-                pipeline,
-                shader,
-                layout,
-            }
-        })
     }
 
     fn hsl_probe_pipeline(&self) -> &wgpu::ComputePipeline {
@@ -1445,11 +1400,34 @@ impl GpuProcessor {
         Ok(maps)
     }
 
+    fn plugin_adjustments_buffer(&self, parameters: &[u32]) -> wgpu::Buffer {
+        let offset = std::mem::size_of::<AllAdjustments>() as u64;
+        let size = super::plugin_pipeline::adjustments_buffer_size(parameters);
+        let mut buffer = self
+            .plugin_buffer
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if buffer.as_ref().is_none_or(|buffer| buffer.size() < size) {
+            *buffer = Some(self.context.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Plugin Adjustments Buffer"),
+                size,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let buffer = buffer.as_ref().unwrap();
+        self.context
+            .queue
+            .write_buffer(buffer, offset, bytemuck::cast_slice(parameters));
+        buffer.clone()
+    }
+
     pub fn run(
         &self,
         input: &GpuImageEntry,
         mask_texture_view: &wgpu::TextureView,
         mut request: RenderRequest,
+        plugin_pipeline: Option<(&[u32], wgpu::ComputePipeline)>,
         output_to_display: bool,
         output_precision: RenderOutputPrecision,
     ) -> Result<(RenderedPixels, u32, u32, u32, u32), String> {
@@ -1473,14 +1451,22 @@ impl GpuProcessor {
         let high_precision_tile = output_precision
             .is_high()
             .then(|| self.high_precision_tile(output_precision.texture_format()));
-        let output_pipeline = if request.hsl_probe {
-            self.hsl_probe_pipeline().clone()
+        let (output_pipeline, plugin_buffer) = if request.hsl_probe {
+            (self.hsl_probe_pipeline().clone(), None)
+        } else if let Some((parameters, pipeline)) = plugin_pipeline {
+            (pipeline, Some(self.plugin_adjustments_buffer(parameters)))
         } else {
-            self.main_pipeline_for(output_precision, shader_features(&request.adjustments))
+            (
+                self.main_pipeline_for(output_precision, shader_features(&request.adjustments)),
+                None,
+            )
         };
+        let adjustments_buffer = plugin_buffer.as_ref().unwrap_or(&self.adjustments_buffer);
         let (output_bgl, output_tile_texture, output_tile_view, bytes_per_pixel) =
             if let Some(high_precision_tile) = &high_precision_tile {
-                let hp = self.high_precision_pipeline(output_precision);
+                let hp = self
+                    .pipelines
+                    .high_precision_pipeline(&self.context.device, output_precision);
                 (
                     &hp.bgl,
                     &high_precision_tile.texture,
@@ -1687,11 +1673,7 @@ impl GpuProcessor {
                 let mut tile_adjustments = adjustments;
                 tile_adjustments.tile_offset_x = input_x_start;
                 tile_adjustments.tile_offset_y = input_y_start;
-                queue.write_buffer(
-                    &self.adjustments_buffer,
-                    0,
-                    bytemuck::bytes_of(&tile_adjustments),
-                );
+                queue.write_buffer(adjustments_buffer, 0, bytemuck::bytes_of(&tile_adjustments));
 
                 let mut bind_group_entries = vec![
                     wgpu::BindGroupEntry {
@@ -1704,7 +1686,7 @@ impl GpuProcessor {
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: self.adjustments_buffer.as_entire_binding(),
+                        resource: adjustments_buffer.as_entire_binding(),
                     },
                 ];
                 bind_group_entries.push(wgpu::BindGroupEntry {

@@ -10,6 +10,7 @@ pub mod gpu;
 pub mod hdr;
 pub mod image_processing;
 pub mod options;
+pub mod plugins;
 pub mod preview;
 pub mod preview_jpeg;
 pub mod preview_worker;

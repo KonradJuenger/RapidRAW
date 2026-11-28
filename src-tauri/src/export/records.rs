@@ -63,6 +63,12 @@ impl ExportRecords {
         let mut hasher = blake3::Hasher::new();
         hash_canonical(&mut hasher, &context);
         hash_canonical(&mut hasher, adjustments);
+        for fingerprint in crate::render::plugins::fingerprints(adjustments) {
+            match fingerprint {
+                Some(hash) => hasher.update(hash.as_bytes()),
+                None => hasher.update(b"missing render plugin"),
+            };
+        }
         hasher.finalize().to_hex().to_string()
     }
 

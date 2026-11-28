@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useRef, useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import debounce from 'lodash.debounce';
 import throttle from 'lodash.throttle';
+import { toast } from 'react-toastify';
 import { useEditorStore } from '../store/useEditorStore';
 import { useUIStore } from '../store/useUIStore';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -297,6 +299,28 @@ export function useImageProcessing(
     },
     [selectedImage?.isReady, flushPipeline, executeApplyAdjustments],
   );
+
+  useEffect(() => {
+    const refreshPluginPreview = () => {
+      const editor = useEditorStore.getState();
+      const current = editor.previewOverride ?? editor.adjustments;
+      if (current.pluginEffects?.some((effect) => effect.enabled)) {
+        applyAdjustments(current, editor.isSliderDragging, currentResRef.current);
+      }
+    };
+    const subscriptions = [
+      listen('render-plugin-pipeline-ready', refreshPluginPreview),
+      listen('render-plugin-packages-changed', refreshPluginPreview),
+      listen<[path: string, message: string]>('render-plugin-pipeline-failed', ({ payload: [path, message] }) => {
+        if (useEditorStore.getState().selectedImage?.path === path) {
+          toast.error(message, { toastId: message });
+        }
+      }),
+    ];
+    return () => {
+      subscriptions.forEach((subscription) => void subscription.then((unlisten) => unlisten()).catch(console.error));
+    };
+  }, [applyAdjustments, currentResRef]);
 
   const throttledUncroppedPreview = useMemo(
     () =>

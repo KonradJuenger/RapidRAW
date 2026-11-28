@@ -352,6 +352,11 @@ pub struct GpuContext {
 }
 
 impl GpuContext {
+    pub(super) fn pipelines(&self) -> &Arc<GpuPipelines> {
+        self.pipelines
+            .get_or_init(|| Arc::new(GpuPipelines::new(&self.device)))
+    }
+
     pub fn shares_one_gl_context(&self) -> bool {
         self.backend == wgpu::Backend::Gl
     }

@@ -5,17 +5,27 @@ use crate::app::state::{
 use crate::render::analytics::{AnalyticsFrame, AnalyticsPixels};
 use crate::render::gpu::context::{GpuContext, lock_or_reset};
 use crate::render::gpu::display::{DisplayLayer, DisplayOutput, align_texture_dimension};
+use crate::render::gpu::plugin_pipeline;
 use crate::render::gpu::processor::{
     AnalyticsReadback, GPU_IMAGE_CACHE_ENTRIES, GPU_IMAGE_CACHE_PIXELS, GPU_SOURCE_CACHE_ENTRIES,
     GpuProcessor, NEXT_GPU_IMAGE_ID, RenderOutputPrecision, RenderRequest, RenderedPixels,
     analytics_readback_sender,
 };
+use crate::render::plugins::{self, RenderPlan};
 use crate::render::source::RenderSource;
 use half::f16;
 use image::{DynamicImage, GenericImageView, ImageBuffer, Rgba};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
+use tauri::Emitter;
+
+fn notify_plugin_pipeline_ready() {
+    if let Some(app) = crate::render::gpu::context::app_handle() {
+        let _ = app.emit(plugin_pipeline::READY_EVENT, ());
+        crate::platform::viewer_window::schedule_viewer_render(app);
+    }
+}
 
 pub fn process_and_get_dynamic_image(
     context: &GpuContext,
@@ -32,6 +42,8 @@ pub fn process_and_get_dynamic_image(
         caller_id,
         RenderOutputPrecision::EightBit,
         None,
+        None,
+        PluginRender::Preview,
         None,
     )
 }
@@ -53,9 +65,12 @@ pub fn process_and_get_dynamic_image_with_precision(
         output_precision,
         None,
         None,
+        PluginRender::Export,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn process_and_get_dynamic_image_with_analytics(
     context: &GpuContext,
     state: &tauri::State<AppState>,
@@ -64,6 +79,7 @@ pub fn process_and_get_dynamic_image_with_analytics(
     caller_id: &str,
     display_output: Option<DisplayOutput>,
     analytics_config: Option<AnalyticsConfig>,
+    preview_path: &str,
 ) -> Result<DynamicImage, String> {
     let output_precision =
         display_output.map_or(RenderOutputPrecision::EightBit, |output| output.precision);
@@ -76,7 +92,36 @@ pub fn process_and_get_dynamic_image_with_analytics(
         output_precision,
         display_output,
         analytics_config,
+        PluginRender::Preview,
+        Some(preview_path),
     )
+}
+
+pub fn render_thumbnail(
+    context: &GpuContext,
+    state: &tauri::State<AppState>,
+    source: &RenderSource,
+    request: RenderRequest,
+    plugins: &RenderPlan,
+) -> Result<DynamicImage, String> {
+    process_and_get_dynamic_image_inner(
+        context,
+        state,
+        source,
+        request,
+        "generate_thumbnail_data",
+        RenderOutputPrecision::EightBit,
+        None,
+        None,
+        PluginRender::Thumbnail(plugins),
+        None,
+    )
+}
+
+enum PluginRender<'a> {
+    Preview,
+    Export,
+    Thumbnail(&'a RenderPlan),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -89,8 +134,51 @@ fn process_and_get_dynamic_image_inner(
     output_precision: RenderOutputPrecision,
     display_output: Option<DisplayOutput>,
     analytics_config: Option<AnalyticsConfig>,
+    plugin_render: PluginRender<'_>,
+    preview_path: Option<&str>,
 ) -> Result<DynamicImage, String> {
     let start_time = Instant::now();
+    let strict = !matches!(plugin_render, PluginRender::Preview);
+    let resolved;
+    let plugins = match plugin_render {
+        PluginRender::Thumbnail(snapshot) => snapshot,
+        _ => {
+            resolved = plugins::resolve(
+                if request.hsl_probe {
+                    &serde_json::Value::Null
+                } else {
+                    source.adjustments
+                },
+                strict,
+            )?;
+            &resolved
+        }
+    };
+    let prepared = {
+        // GL shares one context with the renderer, so compile serially there.
+        let _gl_renderer = (context.shares_one_gl_context() && !plugins.is_empty())
+            .then(|| lock_or_reset(&state.gpu_processor, "GPU processor"));
+        plugin_pipeline::prepare(
+            context,
+            plugins,
+            output_precision,
+            preview_path.is_some(),
+            notify_plugin_pipeline_ready,
+        )
+    };
+    let pipeline = match prepared {
+        Ok(pipeline) => pipeline,
+        Err(error) if strict || error == plugin_pipeline::PENDING => return Err(error),
+        Err(error) => {
+            log::warn!("{error}");
+            if let (Some(app), Some(path)) =
+                (crate::render::gpu::context::app_handle(), preview_path)
+            {
+                let _ = app.emit(plugin_pipeline::FAILED_EVENT, (path, &error));
+            }
+            None
+        }
+    };
     let display_layer = display_output
         .filter(|output| output.target == PreviewTarget::Editor)
         .map(|output| output.layer);
@@ -241,6 +329,7 @@ fn process_and_get_dynamic_image_inner(
         input,
         &mask_view,
         request,
+        pipeline.map(|pipeline| (plugins.uniforms.as_slice(), pipeline)),
         output_to_display,
         output_precision,
     )?;

@@ -37,6 +37,7 @@ import { useSettingsStore } from '../../store/useSettingsStore';
 import { canvasToolState, useEditorStore } from '../../store/useEditorStore';
 import { useContextMenu } from '../../context/ContextMenuContext';
 import { useEditorActions } from '../../hooks/useEditorActions';
+import RenderPlugins from './RenderPlugins';
 
 interface EffectsPanelProps {
   adjustments: Adjustments;
@@ -638,6 +639,14 @@ function EffectsPanel({
 
       {!isForMask && (
         <>
+          {!hiddenTools.includes('renderPlugins') && (
+            <RenderPlugins
+              effects={adjustments.pluginEffects}
+              order={toolOrder.indexOf('renderPlugins')}
+              setAdjustments={setAdjustments}
+              onDragStateChange={onDragStateChange}
+            />
+          )}
           {!isAiFree && !hiddenTools.includes('spatial') && (
             <AdjustmentSubSection
               id="spatial"

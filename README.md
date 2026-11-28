@@ -1030,6 +1030,16 @@ rapidraw export /path/to/photos --output /path/to/output_dir --on-conflict overw
 
 `--on-conflict` accepts `keep-both` (adds `_1`, `_2`, …), `overwrite`, `overwrite-if-changed` (only re-renders when the edit, source file, export settings or RapidRAW version changed since the last export to that file) and `skip`. It defaults to `keep-both` when exporting to a directory and `overwrite` when `--output` is a file path.
 
+## Render plugins
+
+Open **Effects → Render Plugins → Install plugin** and choose `plugin.json` from one of the [example packages](examples/render-plugins). Keep the companion files in the same folder. On mobile, select the package files together. Add the installed effect to a photo. RapidRAW saves the effect and its parameters with the edit and applies them to preview and export.
+
+- [Noise](examples/render-plugins/noise) uses RapidRAW's built-in slider and seed controls.
+- [Harmonizer Wheel](examples/render-plugins/harmonizer) uses a custom HTML color wheel in Effects.
+
+See the [render plugin guide](examples/render-plugins/README.md) for the WGSL contract, pipeline stages, and panel API.
+
+
 ## Companion Apps & Ecosystem
 
 The community has created dedicated standalone companion tools designed to integrate directly with RapidRAW's non-destructive editing workflow and `.rrdata` sidecars:

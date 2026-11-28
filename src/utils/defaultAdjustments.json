@@ -1,5 +1,6 @@
 {
   "activeTools": {},
+  "pluginEffects": [],
   "aiDenoiseAmount": 100,
   "aiDenoiseDetail": 15,
   "aiDenoiseEnabled": false,

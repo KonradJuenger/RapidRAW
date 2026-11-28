@@ -392,6 +392,9 @@ pub fn calculate_full_job_hash(path: &str, adjustments: &serde_json::Value) -> u
     let mut hasher = DefaultHasher::new();
     path.hash(&mut hasher);
     adjustments.to_string().hash(&mut hasher);
+    for fingerprint in crate::render::plugins::fingerprints(adjustments) {
+        fingerprint.hash(&mut hasher);
+    }
     hasher.finish()
 }
 

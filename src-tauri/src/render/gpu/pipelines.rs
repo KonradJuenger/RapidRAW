@@ -165,6 +165,7 @@ pub struct GpuPipelines {
     pub main_shader_module: wgpu::ShaderModule,
     pub main_pipeline_layout: wgpu::PipelineLayout,
     pub specialized_pipelines: SpecializedPipelines,
+    pub(super) plugin_pipelines: super::plugin_pipeline::PipelineCache,
     pub main_bgl_entries: Vec<wgpu::BindGroupLayoutEntry>,
     pub sixteen_bit_pipeline: std::sync::OnceLock<HighPrecisionPipeline>,
     pub float_pipeline: std::sync::OnceLock<HighPrecisionPipeline>,
@@ -176,6 +177,56 @@ pub struct GpuPipelines {
 }
 
 impl GpuPipelines {
+    pub(super) fn high_precision_pipeline(
+        &self,
+        device: &wgpu::Device,
+        precision: RenderOutputPrecision,
+    ) -> &HighPrecisionPipeline {
+        let slot = if precision == RenderOutputPrecision::SixteenBit {
+            &self.sixteen_bit_pipeline
+        } else {
+            &self.float_pipeline
+        };
+        slot.get_or_init(|| {
+            let mut entries = self.main_bgl_entries.clone();
+            entries[1].ty = wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: precision.texture_format(),
+                view_dimension: wgpu::TextureViewDimension::D2,
+            };
+            let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("High Precision Main BGL"),
+                entries: &entries,
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("High Precision Pipeline Layout"),
+                bind_group_layouts: &[Some(&bgl)],
+                immediate_size: 0,
+            });
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("High Precision Image Processing Shader"),
+                source: wgpu::ShaderSource::Wgsl(output_shader_source(precision).into()),
+            });
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("High Precision Compute Pipeline"),
+                layout: Some(&layout),
+                module: &shader,
+                entry_point: Some("main"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[("HIGH_PRECISION_OUTPUT", 1.0)],
+                    ..Default::default()
+                },
+                cache: None,
+            });
+            HighPrecisionPipeline {
+                bgl,
+                pipeline,
+                shader,
+                layout,
+            }
+        })
+    }
+
     pub fn new(device: &wgpu::Device) -> Self {
         const MAX_MASK_BINDINGS: u32 = 1;
 
@@ -588,6 +639,7 @@ impl GpuPipelines {
             main_bgl,
             main_pipeline,
             main_shader_module,
+            plugin_pipelines: Default::default(),
             main_pipeline_layout,
             specialized_pipelines: Arc::new(std::sync::Mutex::new(HashMap::new())),
             main_bgl_entries: bind_group_layout_entries,

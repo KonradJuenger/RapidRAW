@@ -960,6 +960,9 @@ pub fn export_adjustments_as_lut(
     cancellation_token: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
     ensure_export_not_cancelled(cancellation_token)?;
+    if crate::render::plugins::has_active(js_adjustments) {
+        return Err("Disable render plugin effects before exporting a LUT".into());
+    }
     let lut_size = 33;
     let identity_image = generate_identity_lut_image(lut_size);
 

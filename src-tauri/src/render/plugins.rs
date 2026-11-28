@@ -1,0 +1,961 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use tauri::{Emitter, Manager};
+
+use crate::render::gpu::pipelines::output_shader_source;
+use crate::render::gpu::processor::RenderOutputPrecision;
+
+type PluginKey = (String, u32);
+type Registry = BTreeMap<PluginKey, Arc<InstalledPlugin>>;
+static INSTALLED: LazyLock<Mutex<Registry>> = LazyLock::new(Mutex::default);
+const PACKAGES_CHANGED_EVENT: &str = "render-plugin-packages-changed";
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Manifest {
+    api_version: u32,
+    id: String,
+    version: u32,
+    name: String,
+    stage: Stage,
+    parameters: Vec<Parameter>,
+    #[serde(default)]
+    uses_seed: bool,
+    shader: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    panel: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInfo {
+    id: String,
+    version: u32,
+    name: String,
+    stage: Stage,
+    parameters: Vec<Parameter>,
+    uses_seed: bool,
+    has_panel: bool,
+    enabled: bool,
+}
+
+impl From<&InstalledPlugin> for PluginInfo {
+    fn from(plugin: &InstalledPlugin) -> Self {
+        let manifest = &plugin.manifest;
+        Self {
+            id: manifest.id.clone(),
+            version: manifest.version,
+            name: manifest.name.clone(),
+            stage: manifest.stage,
+            parameters: manifest.parameters.clone(),
+            uses_seed: manifest.uses_seed,
+            has_panel: manifest.panel.is_some(),
+            enabled: plugin.is_enabled(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Stage {
+    SceneLinear,
+    Finishing,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Parameter {
+    id: String,
+    label: String,
+    min: f32,
+    max: f32,
+    step: f32,
+    default: f32,
+}
+
+struct InstalledPlugin {
+    manifest: Manifest,
+    digest: blake3::Hash,
+    shader_digest: blake3::Hash,
+    symbols: BTreeSet<String>,
+    enabled: AtomicBool,
+}
+
+impl InstalledPlugin {
+    fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EffectInstance {
+    plugin_id: String,
+    version: u32,
+    #[serde(default)]
+    parameters: BTreeMap<String, f32>,
+    #[serde(default)]
+    seed: u32,
+}
+
+#[derive(Clone, Default)]
+pub struct RenderPlan {
+    plugins: Vec<EffectPass>,
+    pub uniforms: Vec<u32>,
+}
+
+#[derive(Clone)]
+struct EffectPass {
+    plugin: Arc<InstalledPlugin>,
+    param_offset: usize,
+    seed_offset: usize,
+}
+
+const SHADER_ENV: &str = r#"
+struct PluginParams {
+    offset: u32,
+    count: u32,
+}
+
+fn random(pixel: vec2f, seed: u32) -> f32 {
+    let p = vec2u(pixel);
+    var n = (p.x * 1597334677u) ^ (p.y * 3812015801u) ^ seed;
+    n = (n ^ (n >> 16u)) * 2246822519u;
+    n = (n ^ (n >> 13u)) * 3266489917u;
+    return f32((n ^ (n >> 16u)) >> 8u) / 16777216.0;
+}
+"#;
+
+#[derive(PartialEq, Eq)]
+enum TokenKind {
+    Identifier,
+    Trivia,
+    Other,
+}
+
+fn tokens(mut source: &str) -> impl Iterator<Item = (TokenKind, &str)> {
+    std::iter::from_fn(move || {
+        let first = source.chars().next()?;
+        let is_identifier = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || !ch.is_ascii();
+        let (kind, end) = if source.starts_with("//") {
+            (TokenKind::Trivia, source.find('\n').unwrap_or(source.len()))
+        } else if source.starts_with("/*") {
+            let mut depth = 1;
+            let mut end = 2;
+            while depth > 0 && end < source.len() {
+                let remaining = &source.as_bytes()[end..];
+                if remaining.starts_with(b"/*") {
+                    depth += 1;
+                    end += 2;
+                } else if remaining.starts_with(b"*/") {
+                    depth -= 1;
+                    end += 2;
+                } else {
+                    end += 1;
+                }
+            }
+            (TokenKind::Trivia, end)
+        } else if first.is_whitespace() {
+            (TokenKind::Trivia, first.len_utf8())
+        } else if is_identifier(first) {
+            (
+                TokenKind::Identifier,
+                source.find(|ch| !is_identifier(ch)).unwrap_or(source.len()),
+            )
+        } else {
+            (TokenKind::Other, first.len_utf8())
+        };
+        let (token, remaining) = source.split_at(end);
+        source = remaining;
+        Some((kind, token))
+    })
+}
+
+fn validate_shader(shader: &str) -> Result<BTreeSet<String>, String> {
+    // Parse the module against only the public API before it sees the host shader.
+    let source = format!(
+        "{SHADER_ENV}\nfn param(params: PluginParams, index: u32) -> f32 {{ return 0.0; }}\n\
+         {shader}\n\
+         @compute @workgroup_size(1) fn rr_validate_signature() {{\n\
+             let color: vec3f = effect(vec3f(0.0), PluginParams(0u, 0u), vec2f(0.0), 0u, 1.0);\n\
+         }}"
+    );
+    let module =
+        wgpu::naga::front::wgsl::parse_str(&source).map_err(|err| err.emit_to_string(&source))?;
+    if module.entry_points.len() != 1
+        || !module.global_variables.is_empty()
+        || !module.overrides.is_empty()
+    {
+        return Err(
+            "Effects declare an effect function. RapidRAW manages GPU bindings and entry points."
+                .into(),
+        );
+    }
+    wgpu::naga::valid::Validator::new(
+        wgpu::naga::valid::ValidationFlags::all(),
+        wgpu::naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .map_err(|err| err.emit_to_string(&source))?;
+    let mut symbols = BTreeSet::new();
+    let mut declaration = false;
+    let mut braces = 0;
+    for (kind, token) in tokens(shader).filter(|(kind, _)| *kind != TokenKind::Trivia) {
+        if declaration && kind == TokenKind::Identifier {
+            symbols.insert(token.to_owned());
+            declaration = false;
+        }
+        match token {
+            "{" => braces += 1,
+            "}" => braces -= 1,
+            "fn" | "const" | "struct" | "alias" if braces == 0 => declaration = true,
+            _ => {}
+        }
+    }
+    if !symbols.contains("effect") {
+        return Err("Declare an effect function".into());
+    }
+    Ok(symbols)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_')
+        })
+}
+
+fn valid_label(label: &str) -> bool {
+    !label.trim().is_empty() && !label.chars().any(char::is_control)
+}
+
+fn parse_package(bytes: &[u8]) -> Result<InstalledPlugin, String> {
+    validate_package(serde_json::from_slice(bytes).map_err(|err| err.to_string())?)
+}
+
+fn validate_package(mut manifest: Manifest) -> Result<InstalledPlugin, String> {
+    if manifest.api_version != 1 || manifest.version == 0 {
+        return Err("Unsupported render plugin version".into());
+    }
+    if !valid_id(&manifest.id) || !valid_label(&manifest.name) {
+        return Err("Invalid plugin ID or name".into());
+    }
+    if manifest
+        .panel
+        .as_ref()
+        .is_some_and(|html| html.trim().is_empty())
+    {
+        return Err("The plugin panel is empty".into());
+    }
+    let mut ids = BTreeSet::new();
+    for parameter in &manifest.parameters {
+        if !valid_id(&parameter.id)
+            || !ids.insert(&parameter.id)
+            || !valid_label(&parameter.label)
+            || ![
+                parameter.min,
+                parameter.max,
+                parameter.step,
+                parameter.default,
+            ]
+            .iter()
+            .all(|v| v.is_finite())
+            || parameter.min >= parameter.max
+            || parameter.step <= 0.0
+            || parameter.step > parameter.max - parameter.min
+            || !(parameter.min..=parameter.max).contains(&parameter.default)
+        {
+            return Err(format!("Invalid plugin parameter: {}", parameter.id));
+        }
+    }
+    manifest.shader = manifest.shader.replace("\r\n", "\n");
+    manifest.shader.truncate(manifest.shader.trim_end().len());
+    let symbols = validate_shader(&manifest.shader)?;
+    let canonical = serde_json::to_vec(&manifest).map_err(|err| err.to_string())?;
+    let mut shader_hash = blake3::Hasher::new();
+    shader_hash.update(&[manifest.stage as u8]);
+    shader_hash.update(&(manifest.parameters.len() as u64).to_le_bytes());
+    shader_hash.update(manifest.shader.as_bytes());
+    Ok(InstalledPlugin {
+        manifest,
+        digest: blake3::hash(&canonical),
+        shader_digest: shader_hash.finalize(),
+        symbols,
+        enabled: AtomicBool::new(true),
+    })
+}
+
+fn plugin_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|dir| dir.join("render-plugins"))
+        .map_err(|err| err.to_string())
+}
+
+fn package_filename(key: &PluginKey) -> String {
+    format!(
+        "{}.json",
+        blake3::hash(format!("{}:{}", key.0, key.1).as_bytes())
+    )
+}
+
+pub fn load_installed(app: &tauri::AppHandle) {
+    let Ok(dir) = plugin_dir(app) else { return };
+    let Ok(files) = fs::read_dir(dir) else { return };
+    let mut installed = INSTALLED.lock().unwrap_or_else(|err| err.into_inner());
+    for entry in files
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+    {
+        let result = fs::read(entry.path())
+            .map_err(|err| err.to_string())
+            .and_then(|bytes| parse_package(&bytes));
+        match result {
+            Ok(plugin) => {
+                let key = (plugin.manifest.id.clone(), plugin.manifest.version);
+                if entry.file_name() == std::ffi::OsStr::new(&package_filename(&key)) {
+                    plugin.enabled.store(
+                        !entry.path().with_extension("disabled").exists(),
+                        Ordering::Relaxed,
+                    );
+                    installed.insert(key, Arc::new(plugin));
+                }
+            }
+            Err(err) => log::warn!("Ignoring render plugin {}: {err}", entry.path().display()),
+        }
+    }
+}
+
+#[tauri::command]
+pub fn list_render_plugins() -> Vec<PluginInfo> {
+    INSTALLED
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .values()
+        .map(|plugin| PluginInfo::from(plugin.as_ref()))
+        .collect()
+}
+
+fn parse_install_package(
+    contents: String,
+    shader: Option<String>,
+    panel: Option<String>,
+) -> Result<InstalledPlugin, String> {
+    let manifest = serde_json::from_str(&contents).map_err(|err| err.to_string())?;
+    validate_install_package(manifest, shader, panel)
+}
+
+fn read_plugin_package(manifest_path: &Path) -> Result<InstalledPlugin, String> {
+    let contents = fs::read_to_string(manifest_path).map_err(|err| {
+        format!(
+            "Could not read plugin manifest {}. {err}",
+            manifest_path.display()
+        )
+    })?;
+    let manifest: Value = serde_json::from_str(&contents).map_err(|err| err.to_string())?;
+    if manifest.get("shader").is_some() || !manifest.is_object() {
+        return validate_install_package(manifest, None, None);
+    }
+
+    let shader =
+        fs::read_to_string(manifest_path.with_file_name("effect.wgsl")).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                "Missing effect.wgsl. Put it next to plugin.json and try again.".into()
+            } else {
+                format!("Could not read effect.wgsl. {err}")
+            }
+        })?;
+    let panel = match fs::read_to_string(manifest_path.with_file_name("panel.html")) {
+        Ok(html) => Some(html),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(format!("Could not read panel.html. {err}")),
+    };
+    validate_install_package(manifest, Some(shader), panel)
+}
+
+fn validate_install_package(
+    mut manifest: Value,
+    shader: Option<String>,
+    panel: Option<String>,
+) -> Result<InstalledPlugin, String> {
+    let fields = manifest
+        .as_object_mut()
+        .ok_or("Plugin manifest must be an object")?;
+    if let Some(shader) = shader {
+        if fields.contains_key("shader") || fields.contains_key("panel") {
+            return Err(
+                "A split plugin manifest cannot contain inline shader or panel fields".into(),
+            );
+        }
+        fields.insert("shader".into(), Value::String(shader));
+        if let Some(panel) = panel {
+            fields.insert("panel".into(), Value::String(panel));
+        }
+    } else if !fields.contains_key("shader") || panel.is_some() {
+        return Err("Missing effect.wgsl. Select it with plugin.json and any panel.html.".into());
+    }
+    validate_package(serde_json::from_value(manifest).map_err(|err| err.to_string())?)
+}
+
+#[tauri::command]
+pub async fn install_render_plugin(
+    app: tauri::AppHandle,
+    contents: Option<String>,
+    shader: Option<String>,
+    panel: Option<String>,
+    manifest_path: Option<PathBuf>,
+) -> Result<PluginInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let plugin = Arc::new(match (manifest_path, contents, shader, panel) {
+            (Some(path), None, None, None) => read_plugin_package(&path)?,
+            (None, Some(contents), shader, panel) => parse_install_package(contents, shader, panel)?,
+            _ => return Err("Select a plugin manifest to install".into()),
+        });
+        validate_composed_shader(Arc::clone(&plugin))?;
+        let key = (plugin.manifest.id.clone(), plugin.manifest.version);
+        let mut installed = INSTALLED.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(previous) = installed.get(&key) {
+            if previous.digest != plugin.digest {
+                return Err("This plugin version is already installed with different content. Increase the version number.".into());
+            }
+            return Ok(PluginInfo::from(previous.as_ref()));
+        }
+        let dir = plugin_dir(&app)?;
+        fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        crate::library::file_ops::write_file_atomic(
+            &dir.join(package_filename(&key)),
+            &serde_json::to_vec(&plugin.manifest).map_err(|err| err.to_string())?,
+        )
+        .map_err(|err| err.to_string())?;
+        let info = PluginInfo::from(plugin.as_ref());
+        installed.insert(key, plugin);
+        drop(installed);
+        let _ = app.emit(PACKAGES_CHANGED_EVENT, ());
+        Ok(info)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub fn set_render_plugin_enabled(
+    app: tauri::AppHandle,
+    id: String,
+    version: u32,
+    enabled: bool,
+) -> Result<PluginInfo, String> {
+    let key = (id, version);
+    let installed = INSTALLED.lock().unwrap_or_else(|err| err.into_inner());
+    let plugin = installed
+        .get(&key)
+        .ok_or("The plugin version is not installed")?;
+    let marker = plugin_dir(&app)?
+        .join(package_filename(&key))
+        .with_extension("disabled");
+    if enabled {
+        match fs::remove_file(marker) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.to_string()),
+        }
+    } else {
+        crate::library::file_ops::write_file_atomic(&marker, b"").map_err(|err| err.to_string())?;
+    }
+    plugin.enabled.store(enabled, Ordering::Relaxed);
+    let info = PluginInfo::from(plugin.as_ref());
+    drop(installed);
+    let _ = app.emit(PACKAGES_CHANGED_EVENT, ());
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn get_render_plugin_panel(id: String, version: u32) -> Result<String, String> {
+    INSTALLED
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(&(id, version))
+        .filter(|plugin| plugin.is_enabled())
+        .and_then(|plugin| plugin.manifest.panel.clone())
+        .ok_or_else(|| "Render plugin panel is unavailable".into())
+}
+
+fn active(adjustments: &Value) -> impl Iterator<Item = &Value> {
+    adjustments["pluginEffects"]
+        .as_array()
+        .filter(|_| super::adjustment_utils::is_tool_active(adjustments, "renderPlugins"))
+        .into_iter()
+        .flatten()
+        .filter(|effect| effect["enabled"].as_bool().unwrap_or(true))
+}
+
+pub fn has_active(adjustments: &Value) -> bool {
+    active(adjustments).next().is_some()
+}
+
+pub fn fingerprints(adjustments: &Value) -> Vec<Option<blake3::Hash>> {
+    if !has_active(adjustments) {
+        return Vec::new();
+    }
+    let installed = INSTALLED.lock().unwrap_or_else(|err| err.into_inner());
+    active(adjustments)
+        .map(|value| {
+            let instance: EffectInstance = serde_json::from_value(value.clone()).ok()?;
+            installed
+                .get(&(instance.plugin_id, instance.version))
+                .filter(|plugin| plugin.is_enabled())
+                .map(|plugin| plugin.digest)
+        })
+        .collect()
+}
+
+pub fn resolve(adjustments: &Value, strict: bool) -> Result<RenderPlan, String> {
+    if strict
+        && super::adjustment_utils::is_tool_active(adjustments, "renderPlugins")
+        && adjustments
+            .get("pluginEffects")
+            .is_some_and(|value| !value.is_null() && !value.is_array())
+    {
+        return Err("The saved render plugin stack is invalid".into());
+    }
+    if !has_active(adjustments) {
+        return Ok(RenderPlan::default());
+    }
+    let installed = INSTALLED.lock().unwrap_or_else(|err| err.into_inner());
+    build_render_plan(adjustments, strict, &installed)
+}
+
+fn build_render_plan(
+    adjustments: &Value,
+    strict: bool,
+    installed: &Registry,
+) -> Result<RenderPlan, String> {
+    let mut plan = RenderPlan::default();
+    for value in active(adjustments) {
+        let instance: EffectInstance = match serde_json::from_value(value.clone()) {
+            Ok(instance) => instance,
+            Err(err) if strict => return Err(format!("Invalid saved plugin effect: {err}")),
+            Err(_) => continue,
+        };
+        let Some(plugin) = installed.get(&(instance.plugin_id.clone(), instance.version)) else {
+            if strict {
+                return Err(format!(
+                    "Install render plugin {} v{} or disable its effect before exporting",
+                    instance.plugin_id, instance.version
+                ));
+            }
+            continue;
+        };
+        if !plugin.is_enabled() {
+            if strict {
+                return Err(format!(
+                    "Enable render plugin {} v{} or turn off its effect before exporting",
+                    instance.plugin_id, instance.version
+                ));
+            }
+            continue;
+        }
+        let param_offset = plan.uniforms.len();
+        for parameter in &plugin.manifest.parameters {
+            let value = instance
+                .parameters
+                .get(&parameter.id)
+                .copied()
+                .unwrap_or(parameter.default);
+            plan.uniforms
+                .push(value.clamp(parameter.min, parameter.max).to_bits());
+        }
+        let seed_offset = plan.uniforms.len();
+        plan.uniforms.push(if plugin.manifest.uses_seed {
+            instance.seed
+        } else {
+            0
+        });
+        plan.plugins.push(EffectPass {
+            plugin: Arc::clone(plugin),
+            param_offset,
+            seed_offset,
+        });
+    }
+    Ok(plan)
+}
+
+#[cfg(test)]
+fn sample_registry() -> Registry {
+    let plugin = parse_install_package(
+        include_str!("../../../examples/render-plugins/noise/plugin.json").into(),
+        Some(include_str!("../../../examples/render-plugins/noise/effect.wgsl").into()),
+        None,
+    )
+    .unwrap();
+    BTreeMap::from([(
+        (plugin.manifest.id.clone(), plugin.manifest.version),
+        Arc::new(plugin),
+    )])
+}
+
+#[cfg(test)]
+pub fn sample_plan() -> RenderPlan {
+    build_render_plan(
+        &serde_json::json!({"pluginEffects": [{"pluginId": "rapidraw.example.noise", "version": 1, "seed": 42}]}),
+        true,
+        &sample_registry(),
+    ).unwrap()
+}
+
+#[cfg(test)]
+pub fn sample_cross_stage_plan() -> RenderPlan {
+    let mut registry = sample_registry();
+    let mut manifest = registry.values().next().unwrap().manifest.clone();
+    manifest.id = "rapidraw.example.exposure".into();
+    manifest.stage = Stage::SceneLinear;
+    manifest.shader = "
+        struct Sample { x: f32 }
+        fn x(value: f32) -> f32 { return value * 2.0; }
+        fn effect(rgb: vec3f, p: PluginParams, pixel: vec2f, seed: u32, hdr: f32) -> vec3f {
+            let sample = Sample(param(p, 0u));
+            return vec3f(rgb.x + x(sample.x), rgb.yz);
+        }
+    "
+    .into();
+    let plugin = parse_package(&serde_json::to_vec(&manifest).unwrap()).unwrap();
+    registry.insert((manifest.id, manifest.version), Arc::new(plugin));
+    build_render_plan(
+        &serde_json::json!({"pluginEffects": [
+            {"pluginId": "rapidraw.example.noise", "version": 1, "seed": 42},
+            {"pluginId": "rapidraw.example.exposure", "version": 1},
+        ]}),
+        true,
+        &registry,
+    )
+    .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn desktop_installs_each_example_from_its_manifest() {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/render-plugins");
+        for (folder, has_panel) in [("noise", false), ("harmonizer", true)] {
+            let plugin =
+                Arc::new(read_plugin_package(&examples.join(folder).join("plugin.json")).unwrap());
+            assert_eq!(plugin.manifest.panel.is_some(), has_panel);
+            validate_composed_shader(plugin).unwrap();
+        }
+    }
+
+    #[test]
+    fn missing_shader_names_the_companion_file() {
+        let manifest = include_str!("../../../examples/render-plugins/harmonizer/plugin.json");
+        let error = parse_install_package(manifest.into(), None, None)
+            .err()
+            .unwrap();
+        assert!(error.contains("Missing effect.wgsl"));
+    }
+
+    #[test]
+    fn split_harmonizer_package_round_trips_and_renders_with_saved_parameters() {
+        let package = parse_install_package(
+            include_str!("../../../examples/render-plugins/harmonizer/plugin.json").into(),
+            Some(include_str!("../../../examples/render-plugins/harmonizer/effect.wgsl").into()),
+            Some(include_str!("../../../examples/render-plugins/harmonizer/panel.html").into()),
+        )
+        .unwrap();
+        let restored = parse_package(&serde_json::to_vec(&package.manifest).unwrap()).unwrap();
+        assert_eq!(package.digest, restored.digest);
+        assert!(restored.manifest.panel.is_some());
+        let restored = Arc::new(restored);
+        validate_composed_shader(Arc::clone(&restored)).unwrap();
+        let registry = BTreeMap::from([(
+            (restored.manifest.id.clone(), restored.manifest.version),
+            restored,
+        )]);
+        let plan = build_render_plan(
+            &json!({"pluginEffects": [{"pluginId": "rapidraw.example.harmonizer", "version": 1, "parameters": {"hue2": 190}}]}),
+            true,
+            &registry,
+        ).unwrap();
+        assert_eq!(
+            plan.uniforms,
+            [
+                0.35f32.to_bits(),
+                20f32.to_bits(),
+                190f32.to_bits(),
+                260f32.to_bits(),
+                0
+            ]
+        );
+    }
+
+    #[test]
+    fn shader_namespacing_preserves_attributes_and_renames_constant_arguments() {
+        let registry = sample_registry();
+        let mut manifest = registry.values().next().unwrap().manifest.clone();
+        manifest.shader = "
+            const align = 16;
+            struct Aligned { @align(align) gray: f32 }
+            fn effect(rgb: vec3f, params: PluginParams, pixel: vec2f, seed: u32, hdr: f32) -> vec3f {
+                let data = Aligned(f32(align));
+                return rgb + vec3f(data.gray);
+            }
+        ".into();
+        validate_composed_shader(Arc::new(validate_package(manifest).unwrap())).unwrap();
+    }
+
+    #[test]
+    fn shaders_can_define_helpers_but_cannot_reference_host_private_resources() {
+        let signature =
+            "fn effect(rgb: vec3f, p: PluginParams, pixel: vec2f, seed: u32, hdr: f32) -> vec3f";
+        let shader = format!(
+            "fn helper(v: vec3f) -> vec3f {{ return v * 2.0; }} {signature} {{ return helper(rgb); }}"
+        );
+        assert_eq!(
+            validate_shader(&shader).unwrap(),
+            BTreeSet::from(["effect".into(), "helper".into()])
+        );
+        for shader in [
+            format!("{signature} {{ return vec3f(adjustments.global.hdr_headroom); }}"),
+            format!(
+                "@group(0) @binding(0) var rogue: texture_2d<f32>; {signature} {{ return rgb; }}"
+            ),
+            format!("{signature} {{ return seed; }}"),
+        ] {
+            assert!(validate_shader(&shader).is_err(), "{shader}");
+        }
+    }
+
+    #[test]
+    fn changing_parameters_updates_uniforms_without_changing_the_pipeline_key() {
+        let baseline = sample_plan();
+        let updated = build_render_plan(
+            &json!({"pluginEffects": [{"pluginId": "rapidraw.example.noise", "version": 1, "seed": 8, "parameters": {"amount": 10}}]}),
+            true,
+            &sample_registry(),
+        ).unwrap();
+        assert_eq!(baseline.shader_key(), updated.shader_key());
+        assert_eq!(updated.uniforms, [0.2f32.to_bits(), 8]);
+    }
+
+    #[test]
+    fn accepts_large_modules_and_parameter_lists() {
+        let registry = sample_registry();
+        let mut manifest = registry.values().next().unwrap().manifest.clone();
+        manifest
+            .shader
+            .push_str(&format!("\n// {}", "shader source ".repeat(2048)));
+        let parameter = manifest.parameters[0].clone();
+        manifest.parameters = (0..20)
+            .map(|index| Parameter {
+                id: format!("parameter_{index}"),
+                ..parameter.clone()
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        assert!(parse_package(&bytes).is_ok());
+    }
+
+    #[test]
+    fn unavailable_versions_are_bypassed_for_preview_and_rejected_for_export() {
+        let mut adjustments =
+            json!({"pluginEffects": [{"pluginId": "rapidraw.example.noise", "version": 2}]});
+        let registry = sample_registry();
+        assert!(
+            build_render_plan(&adjustments, false, &registry)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            build_render_plan(&adjustments, true, &registry)
+                .err()
+                .unwrap()
+                .contains("v2")
+        );
+        adjustments["pluginEffects"][0]["enabled"] = json!(false);
+        assert!(
+            build_render_plan(&adjustments, true, &registry)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn disabled_packages_preserve_effects_and_fail_strict_rendering() {
+        let registry = sample_registry();
+        let plugin = registry.values().next().unwrap();
+        let edit = json!({"pluginEffects": [{"pluginId": "rapidraw.example.noise", "version": 1, "seed": 83}]});
+        let enabled_snapshot = build_render_plan(&edit, true, &registry).unwrap();
+        let fingerprint = enabled_snapshot.fingerprints().next().unwrap();
+        plugin.enabled.store(false, Ordering::Relaxed);
+        assert!(
+            build_render_plan(&edit, false, &registry)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            build_render_plan(&edit, true, &registry)
+                .err()
+                .unwrap()
+                .contains("Enable render plugin")
+        );
+        assert_eq!(enabled_snapshot.fingerprints().next(), Some(fingerprint));
+        assert_eq!(enabled_snapshot.uniforms[1], 83);
+        plugin.enabled.store(true, Ordering::Relaxed);
+        assert_eq!(
+            build_render_plan(&edit, true, &registry).unwrap().uniforms[1],
+            83
+        );
+    }
+
+    #[test]
+    fn hidden_plugin_tool_bypasses_preview_export_and_fingerprints() {
+        for visibility in [
+            json!({"activeTools": {"renderPlugins": false}}),
+            json!({"sectionVisibility": {"effects": false}}),
+        ] {
+            let mut edit = visibility;
+            edit["pluginEffects"] = json!([{"pluginId": "missing", "version": 1, "enabled": true}]);
+            assert!(!has_active(&edit));
+            assert!(resolve(&edit, false).unwrap().is_empty());
+            assert!(resolve(&edit, true).unwrap().is_empty());
+            assert!(fingerprints(&edit).is_empty());
+            assert_eq!(edit["pluginEffects"][0]["enabled"], true);
+        }
+    }
+}
+
+impl RenderPlan {
+    pub fn is_empty(&self) -> bool {
+        self.plugins.is_empty()
+    }
+
+    pub fn fingerprints(&self) -> impl Iterator<Item = blake3::Hash> + '_ {
+        self.plugins.iter().map(|pass| pass.plugin.digest)
+    }
+
+    pub fn shader_key(&self) -> blake3::Hash {
+        let mut hasher = blake3::Hasher::new();
+        for pass in &self.plugins {
+            hasher.update(pass.plugin.shader_digest.as_bytes());
+        }
+        hasher.finalize()
+    }
+
+    pub fn plugin_labels(&self) -> String {
+        self.plugins
+            .iter()
+            .map(|pass| {
+                format!(
+                    "{} v{}",
+                    pass.plugin.manifest.name, pass.plugin.manifest.version
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    pub fn shader_source(&self, host: String) -> String {
+        let mut functions = format!(
+            "{SHADER_ENV}\n\
+             fn param(params: PluginParams, index: u32) -> f32 {{\n\
+                 if index >= params.count {{ return 0.0; }}\n\
+                 return bitcast<f32>(adjustments.plugin_parameters[params.offset + index]);\n\
+             }}\n"
+        );
+        let mut scene = String::new();
+        let mut finishing = String::new();
+        for (index, pass) in self.plugins.iter().enumerate() {
+            let plugin = &pass.plugin;
+            let prefix = format!("rr_plugin_{index}_");
+            append_namespaced_shader(&mut functions, plugin, &prefix);
+            functions.push('\n');
+            let (calls, color) = match plugin.manifest.stage {
+                Stage::SceneLinear => (&mut scene, "composite_rgb_linear"),
+                Stage::Finishing => (&mut finishing, "final_rgb"),
+            };
+            let EffectPass {
+                param_offset,
+                seed_offset,
+                ..
+            } = pass;
+            let param_count = plugin.manifest.parameters.len();
+            calls.push_str(&format!(
+                "let plugin_result_{index} = {prefix}effect({color}, PluginParams({param_offset}u, {param_count}u), plugin_pixel, adjustments.plugin_parameters[{seed_offset}u], adjustments.global.hdr_headroom);\n\
+                 let plugin_finite_{index} = (bitcast<vec3u>(plugin_result_{index}) & vec3u(0x7f800000u)) != vec3u(0x7f800000u);\n\
+                 {color} = select({color}, plugin_result_{index}, plugin_finite_{index});\n"
+            ));
+        }
+        format!(
+            "{functions}{}",
+            host.replace("// RENDER_PLUGIN_PARAMETERS", "plugin_parameters: array<u32>,")
+                .replace("// RENDER_PLUGIN_COORDINATE", "let plugin_pixel = (vec2f(absolute_coord) + 0.5) * (4096.0 / max(full_dims.x, full_dims.y));")
+                .replace("// RENDER_PLUGIN_SCENE_LINEAR", &scene)
+                .replace("// RENDER_PLUGIN_FINISHING", &finishing)
+        )
+    }
+}
+
+fn validate_composed_shader(plugin: Arc<InstalledPlugin>) -> Result<(), String> {
+    let seed_offset = plugin.manifest.parameters.len();
+    let plan = RenderPlan {
+        plugins: vec![EffectPass {
+            plugin,
+            param_offset: 0,
+            seed_offset,
+        }],
+        uniforms: Vec::new(),
+    };
+    for precision in [
+        RenderOutputPrecision::EightBit,
+        RenderOutputPrecision::SixteenBit,
+        RenderOutputPrecision::Float,
+    ] {
+        let source = plan.shader_source(output_shader_source(precision));
+        let module = wgpu::naga::front::wgsl::parse_str(&source)
+            .map_err(|err| err.emit_to_string(&source))?;
+        wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .map_err(|err| err.emit_to_string(&source))?;
+    }
+    Ok(())
+}
+
+fn append_namespaced_shader(output: &mut String, plugin: &InstalledPlugin, prefix: &str) {
+    let tokens: Vec<_> = tokens(&plugin.manifest.shader).collect();
+    let mut previous = "";
+    let mut in_struct = false;
+    for (index, (kind, token)) in tokens.iter().enumerate() {
+        if *kind != TokenKind::Trivia {
+            // Attribute names and field selections are syntax, not references
+            // to module declarations. Attribute arguments can still use constants.
+            let field_or_attribute_name = matches!(previous, "." | "@")
+                || (in_struct
+                    && tokens[index + 1..]
+                        .iter()
+                        .find(|(kind, _)| *kind != TokenKind::Trivia)
+                        .is_some_and(|(_, next)| *next == ":"));
+            if *kind == TokenKind::Identifier
+                && plugin.symbols.contains(*token)
+                && !field_or_attribute_name
+            {
+                output.push_str(prefix);
+            }
+            match *token {
+                "struct" => in_struct = true,
+                "}" => in_struct = false,
+                _ => {}
+            }
+            previous = token;
+        }
+        output.push_str(token);
+    }
+}
