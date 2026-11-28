@@ -2,16 +2,16 @@
 
 In **Effects → Plugins**, choose **Install plugin**. On desktop, select `plugin.json` and keep its companion files beside it. On mobile, select all files for the package together. Choose the plugin under **Add effect** to apply it to the current photo.
 
-| Example                        | Package files                              | What it demonstrates                                                                                       |
-| ------------------------------ | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| [Noise](noise)                 | `plugin.json`, `effect.wgsl`               | A deterministic noise shader with RapidRAW's Amount slider and seed controls.                              |
-| [Harmonizer Wheel](harmonizer) | `plugin.json`, `effect.wgsl`, `panel.html` | An HTML color wheel with draggable and keyboard-accessible hue handles, palette presets, and live preview. |
+| Example                        | Package files                              | What it demonstrates                                                                             |
+| ------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| [Noise](noise)                 | `plugin.json`, `effect.wgsl`               | A deterministic noise shader with RapidRAW's Amount slider and seed controls.                    |
+| [Harmonizer Wheel](harmonizer) | `plugin.json`, `effect.wgsl`, `panel.html` | RapidRAW's Palette dropdown and Strength slider alongside an HTML color wheel with live preview. |
 
 Use **Installed plugins** to uninstall a package version. RapidRAW keeps the effect and its settings in each photo’s sidecar. Preview skips a missing version. To export, reinstall that version or turn off the effect on the photo.
 
 ## Shader contract
 
-Set a unique package `id`, use `apiVersion: 1`, and start at `version: 1`. Release a new version when changing a package. Saved edits refer to an exact ID and version. Older single-file packages with inline WGSL can still be installed.
+Set a unique package `id`, use `apiVersion: 1`, and start at `version: 1`. Release a new version when changing a package. Saved edits refer to an exact ID and version.
 
 Choose one pipeline stage in the manifest.
 
@@ -39,9 +39,31 @@ fn effect(rgb: vec3f, params: PluginParams, pixel: vec2f, seed: u32, headroom: f
 | `seed`     | Saved unsigned seed for packages that declare `usesSeed: true`. `random(pixel, seed)` returns a deterministic value in `[0, 1)`.                                                                  |
 | `headroom` | The current render target's linear HDR headroom. SDR uses 1.                                                                                                                                      |
 
+## Standard controls
+
+Declare controls in the manifest's `parameters` array. RapidRAW renders them using its own UI and saves their numeric values with the photo. Each parameter requires an `id`, `label`, `type`, and numeric `default`. The array order defines the shader parameter indices and the display order of the standard controls.
+
+| `type`     | Additional fields                                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `slider`   | `min`, `max`, and `step`.                                                                                                      |
+| `dropdown` | An `options` array of `{ "label": "...", "value": 0 }` entries with distinct numeric values. The default must match an option. |
+| `toggle`   | Use `0` for off and `1` for on.                                                                                                |
+| `hidden`   | `min`, `max`, and `step`. Use this for numeric parameters edited by a custom panel.                                            |
+
+Standard controls appear above any custom HTML panel.
+
+```json
+{
+  "id": "protect_neutrals",
+  "label": "Protect neutrals",
+  "type": "toggle",
+  "default": 1
+}
+```
+
 ## Custom HTML panels
 
-RapidRAW displays `panel.html` inside the effect in Effects. Keep all three Harmonizer files in the same folder and install the manifest. Drag or use arrow keys on the wheel handles, or choose a palette preset. Undo restores the previous saved parameters.
+RapidRAW displays `panel.html` inside the effect in Effects. Keep all three Harmonizer files in the same folder and install the manifest. Choose a palette preset or move a wheel handle to make a custom palette. Undo restores the previous saved parameters.
 
 Put the panel's scripts and styles inline in `panel.html`. Let its content determine its height so the Effects sidebar can scroll the whole panel. RapidRAW supplies theme variables and locale. The sandboxed panel edits its own effect through this bridge.
 
@@ -53,4 +75,4 @@ Put the panel's scripts and styles inline in `panel.html`. Let its content deter
 | `rapidraw.commit({ hue1: 42 })`  | Supply final values and save them as one undo step if they changed.                  |
 | `rapidraw.cancel()`              | Clear the panel's preview.                                                           |
 
-RapidRAW clamps parameter values to the manifest's ranges. Switching photos, closing the panel, or undoing the saved edit invalidates a pending gesture. Export uses the saved values and shader independently of the panel.
+RapidRAW clamps numeric ranges and uses the manifest default for unavailable dropdown or toggle values. The panel receives updates when a standard control changes and can update those same parameters through the bridge. Switching photos, closing the panel, or undoing the saved edit invalidates a pending gesture. Export uses the saved values and shader independently of the panel.

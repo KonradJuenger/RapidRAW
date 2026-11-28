@@ -72,10 +72,88 @@ enum Stage {
 struct Parameter {
     id: String,
     label: String,
-    min: f32,
-    max: f32,
-    step: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    step: Option<f32>,
     default: f32,
+    #[serde(rename = "type")]
+    control: ParameterControl,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    options: Vec<ParameterOption>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ParameterControl {
+    Slider,
+    Dropdown,
+    Toggle,
+    Hidden,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ParameterOption {
+    label: String,
+    value: f32,
+}
+
+impl Parameter {
+    fn has_choice(&self, value: f32) -> bool {
+        match self.control {
+            ParameterControl::Dropdown => self.options.iter().any(|option| option.value == value),
+            ParameterControl::Toggle => value == 0.0 || value == 1.0,
+            _ => false,
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        if !self.default.is_finite() {
+            return false;
+        }
+        let has_range = self.min.is_some() || self.max.is_some() || self.step.is_some();
+        match self.control {
+            ParameterControl::Dropdown => {
+                let mut values = BTreeSet::new();
+                !has_range
+                    && self.has_choice(self.default)
+                    && self.options.iter().all(|option| {
+                        option.value.is_finite()
+                            && valid_label(&option.label)
+                            && values.insert(if option.value == 0.0 {
+                                0
+                            } else {
+                                option.value.to_bits()
+                            })
+                    })
+            }
+            ParameterControl::Toggle => {
+                !has_range && self.options.is_empty() && self.has_choice(self.default)
+            }
+            ParameterControl::Slider | ParameterControl::Hidden => {
+                let (Some(min), Some(max), Some(step)) = (self.min, self.max, self.step) else {
+                    return false;
+                };
+                self.options.is_empty()
+                    && [min, max, step].iter().all(|value| value.is_finite())
+                    && min < max
+                    && step > 0.0
+                    && step <= max - min
+                    && (min..=max).contains(&self.default)
+            }
+        }
+    }
+
+    fn normalize(&self, value: f32) -> f32 {
+        match (self.min, self.max) {
+            (Some(min), Some(max)) => value.clamp(min, max),
+            _ if self.has_choice(value) => value,
+            _ => self.default,
+        }
+    }
 }
 
 struct InstalledPlugin {
@@ -257,18 +335,7 @@ fn validate_package(mut manifest: Manifest) -> Result<InstalledPlugin, String> {
         if !valid_id(&parameter.id)
             || !ids.insert(&parameter.id)
             || !valid_label(&parameter.label)
-            || ![
-                parameter.min,
-                parameter.max,
-                parameter.step,
-                parameter.default,
-            ]
-            .iter()
-            .all(|v| v.is_finite())
-            || parameter.min >= parameter.max
-            || parameter.step <= 0.0
-            || parameter.step > parameter.max - parameter.min
-            || !(parameter.min..=parameter.max).contains(&parameter.default)
+            || !parameter.is_valid()
         {
             return Err(format!("Invalid plugin parameter: {}", parameter.id));
         }
@@ -605,8 +672,7 @@ fn build_render_plan(
                 .get(&parameter.id)
                 .copied()
                 .unwrap_or(parameter.default);
-            plan.uniforms
-                .push(value.clamp(parameter.min, parameter.max).to_bits());
+            plan.uniforms.push(parameter.normalize(value).to_bits());
         }
         let seed_offset = plan.uniforms.len();
         plan.uniforms.push(if plugin.manifest.uses_seed {
@@ -640,7 +706,7 @@ fn sample_registry() -> Registry {
 #[cfg(test)]
 pub fn sample_plan() -> RenderPlan {
     build_render_plan(
-        &serde_json::json!({"pluginEffects": [{"pluginId": "rapidraw.example.noise", "version": 1, "seed": 42}]}),
+        &serde_json::json!({"pluginEffects": [{"pluginId": "rapidraw.example.noise", "version": 2, "seed": 42}]}),
         true,
         &sample_registry(),
     ).unwrap()
@@ -651,6 +717,7 @@ pub fn sample_cross_stage_plan() -> RenderPlan {
     let mut registry = sample_registry();
     let mut manifest = registry.values().next().unwrap().manifest.clone();
     manifest.id = "rapidraw.example.exposure".into();
+    manifest.version = 1;
     manifest.stage = Stage::SceneLinear;
     manifest.shader = "
         struct Sample { x: f32 }
@@ -665,7 +732,7 @@ pub fn sample_cross_stage_plan() -> RenderPlan {
     registry.insert((manifest.id, manifest.version), Arc::new(plugin));
     build_render_plan(
         &serde_json::json!({"pluginEffects": [
-            {"pluginId": "rapidraw.example.noise", "version": 1, "seed": 42},
+            {"pluginId": "rapidraw.example.noise", "version": 2, "seed": 42},
             {"pluginId": "rapidraw.example.exposure", "version": 1},
         ]}),
         true,
@@ -717,7 +784,7 @@ mod tests {
             restored,
         )]);
         let plan = build_render_plan(
-            &json!({"pluginEffects": [{"pluginId": "rapidraw.example.harmonizer", "version": 1, "parameters": {"hue2": 190}}]}),
+            &json!({"pluginEffects": [{"pluginId": "rapidraw.example.harmonizer", "version": 2, "parameters": {"hue2": 190, "palette": 2}}]}),
             true,
             &registry,
         ).unwrap();
@@ -728,9 +795,38 @@ mod tests {
                 20f32.to_bits(),
                 190f32.to_bits(),
                 260f32.to_bits(),
+                2f32.to_bits(),
                 0
             ]
         );
+    }
+
+    #[test]
+    fn manifest_controls_validate_and_normalize_saved_values() {
+        let parse = |value| serde_json::from_value::<Parameter>(value).unwrap();
+        let untyped =
+            json!({"id":"amount","label":"Amount","min":0,"max":1,"step":0.1,"default":0.5});
+        assert!(serde_json::from_value::<Parameter>(untyped).is_err());
+        let dropdown = parse(json!({
+            "id":"mode","label":"Mode","type":"dropdown","default":0.1,
+            "options":[{"label":"Soft","value":0.1},{"label":"Strong","value":2}]
+        }));
+        assert!(dropdown.is_valid());
+        assert_eq!(dropdown.normalize(2.0), 2.0);
+        assert_eq!(dropdown.normalize(1.0), 0.1);
+        let mut duplicate = dropdown.clone();
+        duplicate.options[1].value = 0.1;
+        assert!(!duplicate.is_valid());
+        let mut missing_default = dropdown;
+        missing_default.default = 1.0;
+        assert!(!missing_default.is_valid());
+        let mut toggle =
+            parse(json!({"id":"protect","label":"Protect","type":"toggle","default":1}));
+        assert!(toggle.is_valid());
+        assert_eq!(toggle.normalize(0.0), 0.0);
+        assert_eq!(toggle.normalize(0.5), 1.0);
+        toggle.default = 0.5;
+        assert!(!toggle.is_valid());
     }
 
     #[test]
@@ -774,7 +870,7 @@ mod tests {
     fn changing_parameters_updates_uniforms_without_changing_the_pipeline_key() {
         let baseline = sample_plan();
         let updated = build_render_plan(
-            &json!({"pluginEffects": [{"pluginId": "rapidraw.example.noise", "version": 1, "seed": 8, "parameters": {"amount": 10}}]}),
+            &json!({"pluginEffects": [{"pluginId": "rapidraw.example.noise", "version": 2, "seed": 8, "parameters": {"amount": 10}}]}),
             true,
             &sample_registry(),
         ).unwrap();
@@ -803,7 +899,7 @@ mod tests {
     #[test]
     fn unavailable_versions_are_bypassed_for_preview_and_rejected_for_export() {
         let mut adjustments =
-            json!({"pluginEffects": [{"pluginId": "rapidraw.example.noise", "version": 2}]});
+            json!({"pluginEffects": [{"pluginId": "rapidraw.example.noise", "version": 1}]});
         let registry = sample_registry();
         assert!(
             build_render_plan(&adjustments, false, &registry)
@@ -814,7 +910,7 @@ mod tests {
             build_render_plan(&adjustments, true, &registry)
                 .err()
                 .unwrap()
-                .contains("v2")
+                .contains("v1")
         );
         adjustments["pluginEffects"][0]["enabled"] = json!(false);
         assert!(
@@ -828,7 +924,7 @@ mod tests {
     fn disabled_packages_preserve_effects_and_fail_strict_rendering() {
         let registry = sample_registry();
         let plugin = registry.values().next().unwrap();
-        let edit = json!({"pluginEffects": [{"pluginId": "rapidraw.example.noise", "version": 1, "seed": 83}]});
+        let edit = json!({"pluginEffects": [{"pluginId": "rapidraw.example.noise", "version": 2, "seed": 83}]});
         let enabled_snapshot = build_render_plan(&edit, true, &registry).unwrap();
         let fingerprint = enabled_snapshot.fingerprints().next().unwrap();
         plugin.enabled.store(false, Ordering::Relaxed);

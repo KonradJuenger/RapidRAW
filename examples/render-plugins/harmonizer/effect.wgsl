@@ -9,6 +9,7 @@ const FROM_LMS = mat3x3f(
     vec3f(-1.246389496, 2.163230941, -0.454503140),
     vec3f(0.106482776, -0.278495107, 1.503076894),
 );
+const PALETTES = array<vec3f, 3>(vec3f(20, 140, 260), vec3f(340, 20, 60), vec3f(20, 170, 230));
 
 fn decode(rgb: vec3f) -> vec3f {
     let c = abs(rgb);
@@ -47,9 +48,12 @@ fn effect(rgb: vec3f, params: PluginParams, pixel: vec2f, seed: u32, headroom: f
     if chroma < 0.001 { return rgb; }
 
     let hue = atan2(lab.z, lab.y);
+    let palette = u32(param(params, 4u));
+    var targets = vec3f(param(params, 1u), param(params, 2u), param(params, 3u));
+    if palette > 0u { targets = PALETTES[palette - 1u]; }
     var nearest = 3.14159265;
-    for (var i = 1u; i <= 3u; i++) {
-        let delta = radians(param(params, i)) - hue;
+    for (var i = 0u; i < 3u; i++) {
+        let delta = radians(targets[i]) - hue;
         let wrapped = atan2(sin(delta), cos(delta));
         if abs(wrapped) < abs(nearest) { nearest = wrapped; }
     }

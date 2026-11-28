@@ -8,18 +8,12 @@
   * {
     box-sizing: border-box;
   }
-  button,
-  input,
-  select {
+  button {
     font: inherit;
   }
   :focus-visible {
     outline: 2px solid var(--app-text-primary);
     outline-offset: 2px;
-  }
-  .controls {
-    display: grid;
-    gap: 12px;
   }
   .wheel {
     position: relative;
@@ -66,86 +60,44 @@
   .point:focus-visible {
     z-index: 1;
   }
-  .field {
-    display: grid;
-    gap: 5px;
-  }
-  .field-label {
-    display: flex;
-    justify-content: space-between;
-    color: var(--app-text-primary);
-  }
-  output {
-    color: var(--app-text-secondary);
-    font-variant-numeric: tabular-nums;
-  }
-  select {
-    width: 100%;
-    min-height: 32px;
-    padding: 4px 8px;
-    border: 1px solid var(--app-border-color);
-    border-radius: 8px;
-    background: var(--app-surface);
-    color: var(--app-text-primary);
-  }
-  input[type='range'] {
-    width: 100%;
-    margin: 0;
-    accent-color: var(--app-accent);
-  }
 </style>
-<div class="controls">
-  <label class="field">
-    <span class="field-label">Palette</span>
-    <select id="palette">
-      <option value="custom">Custom</option>
-      <option value="triadic">Triadic</option>
-      <option value="analogous">Analogous</option>
-      <option value="split">Split complementary</option>
-    </select>
-  </label>
-  <div class="wheel" role="group" aria-label="Hue wheel">
-    <button type="button" class="point" data-hue="hue1" aria-label="Hue 1">1</button>
-    <button type="button" class="point" data-hue="hue2" aria-label="Hue 2">2</button>
-    <button type="button" class="point" data-hue="hue3" aria-label="Hue 3">3</button>
-  </div>
-  <label class="field">
-    <span class="field-label">Strength <output id="strength-value"></output></span>
-    <input id="strength" type="range" min="0" max="1" step="0.01" />
-  </label>
+<div class="wheel" role="group" aria-label="Hue wheel">
+  <button type="button" class="point" data-hue="hue1" aria-label="Hue 1">1</button>
+  <button type="button" class="point" data-hue="hue2" aria-label="Hue 2">2</button>
+  <button type="button" class="point" data-hue="hue3" aria-label="Hue 3">3</button>
 </div>
 <script>
   const host = window.rapidraw;
   const wheel = document.querySelector('.wheel');
   const points = [...wheel.querySelectorAll('.point')];
-  const palette = document.querySelector('#palette');
-  const strength = document.querySelector('#strength');
-  const strengthValue = document.querySelector('#strength-value');
-  const presets = { triadic: [20, 140, 260], analogous: [340, 20, 60], split: [20, 170, 230] };
+  const presets = { 1: [20, 140, 260], 2: [340, 20, 60], 3: [20, 170, 230] };
   const wrap = (hue) => ((Math.round(hue) % 360) + 360) % 360;
-  let saved = { strength: 0.35, hue1: 20, hue2: 140, hue3: 260 };
+  let saved = { palette: 0, hue1: 20, hue2: 140, hue3: 260 };
   let current = { ...saved };
   let drag;
 
   function draw() {
     for (const [index, point] of points.entries()) {
-      const hue = current[point.dataset.hue];
+      const hue = presets[current.palette]?.[index] ?? current[point.dataset.hue];
       const angle = (hue * Math.PI) / 180;
       point.style.left = `${50 + 40 * Math.sin(angle)}%`;
       point.style.top = `${50 - 40 * Math.cos(angle)}%`;
       point.style.setProperty('--hue', hue);
       point.ariaLabel = `Hue ${index + 1}, ${hue} degrees. Use the arrow keys to move.`;
     }
-    strength.value = current.strength;
-    strengthValue.value = `${Math.round(current.strength * 100)}%`;
-    palette.value =
-      Object.keys(presets).find((key) =>
-        presets[key].every((hue, index) => hue === current[points[index].dataset.hue]),
-      ) ?? 'custom';
+  }
+
+  function useCustomPalette() {
+    presets[current.palette]?.forEach((hue, index) => {
+      current[points[index].dataset.hue] = hue;
+    });
+    current.palette = 0;
   }
 
   function load(parameters) {
-    saved = { ...saved, ...parameters };
+    for (const id of Object.keys(saved)) {
+      saved[id] = parameters[id] ?? saved[id];
+    }
     if (!drag) {
       current = { ...saved };
       draw();
@@ -177,6 +129,7 @@
       const x = event.clientX - bounds.left - bounds.width / 2;
       const y = event.clientY - bounds.top - bounds.height / 2;
       if (Math.hypot(x, y) < 4) return;
+      useCustomPalette();
       current[id] = wrap((Math.atan2(x, -y) * 180) / Math.PI);
       draw();
       host.preview(current);
@@ -191,6 +144,7 @@
       const direction = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key];
       if (direction === undefined) return;
       event.preventDefault();
+      useCustomPalette();
       current[id] = wrap(current[id] + direction * (event.shiftKey ? 15 : 1));
       draw();
       finish(true);
@@ -199,21 +153,6 @@
   window.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') finish(false);
   });
-  palette.addEventListener('change', () => {
-    presets[palette.value]?.forEach((hue, index) => {
-      current[points[index].dataset.hue] = hue;
-    });
-    draw();
-    finish(true);
-  });
-  strength.addEventListener('input', () => {
-    current.strength = Number(strength.value);
-    strengthValue.value = `${Math.round(current.strength * 100)}%`;
-    host.preview(current);
-  });
-  strength.addEventListener('change', () => finish(true));
-  strength.addEventListener('pointercancel', () => finish(false));
-
   draw();
   host.onState(load);
   host.getState().then(load);

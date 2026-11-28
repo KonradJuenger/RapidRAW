@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { useEditorActions } from '../../hooks/useEditorActions';
 import { useEditorStore } from '../../store/useEditorStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
-import type { RenderPlugin, RenderPluginEffect } from '../../types/renderPlugins';
+import { normalizePluginParameter, type RenderPlugin, type RenderPluginEffect } from '../../types/renderPlugins';
 import { Invokes } from '../../types/invokes';
 import type { Adjustments } from '../../utils/adjustments';
 import { THEMES } from '../../utils/themes';
@@ -117,12 +117,10 @@ function PanelFrame({
       if (!current || !data.parameters || typeof data.parameters !== 'object' || Array.isArray(data.parameters)) return;
 
       const parameters = Object.fromEntries(
-        plugin.parameters.map(({ id, default: fallback, min, max }) => {
+        plugin.parameters.map((parameter) => {
+          const { id } = parameter;
           const value = Object.hasOwn(data.parameters, id) ? data.parameters[id] : current.parameters?.[id];
-          return [
-            id,
-            typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback,
-          ];
+          return [id, normalizePluginParameter(parameter, value)];
         }),
       );
       if (data.type === 'commit') {
