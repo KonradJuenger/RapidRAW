@@ -12,6 +12,7 @@ export function DepthRangePicker({
   defaultMaxDepth = 100,
   defaultMinFade = 15,
   defaultMaxFade = 15,
+  range,
   onChange,
   onDragStateChange,
 }: {
@@ -23,6 +24,7 @@ export function DepthRangePicker({
   defaultMaxDepth?: number;
   defaultMinFade?: number;
   defaultMaxFade?: number;
+  range?: { label: string; min: number; max: number; step: number; onReset(): void };
   onChange: (values: { minDepth: number; maxDepth: number; minFade: number; maxFade: number }) => void;
   onDragStateChange?: (isDragging: boolean) => void;
 }) {
@@ -36,22 +38,27 @@ export function DepthRangePicker({
     maxFade: number;
   } | null>(null);
   const rafRef = useRef<number>(0);
+  const cleanupDrag = useRef<(() => void) | null>(null);
   const [isLabelHovered, setIsLabelHovered] = useState(false);
 
   const vals = dragValues ?? { minDepth, maxDepth, minFade, maxFade };
+  const stepPercent = range ? (range.step / (range.max - range.min)) * 100 : 1;
+  const snap = (delta: number) => (range ? Math.round(delta / stepPercent) * stepPercent : delta);
   const fadeLeftEdge = Math.max(0, vals.minDepth - vals.minFade);
   const fadeRightEdge = Math.min(100, vals.maxDepth + vals.maxFade);
 
   useEffect(() => {
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      cleanupDrag.current?.();
     };
   }, []);
 
   const getVal = (e: { clientX: number }): number => {
     if (!trackRef.current) return 0;
     const rect = trackRef.current.getBoundingClientRect();
-    return Math.max(0, Math.min(100, Math.round(((e.clientX - rect.left) / rect.width) * 100)));
+    const percent = ((e.clientX - rect.left) / rect.width) * 100;
+    return Math.max(0, Math.min(100, range ? percent : Math.round(percent)));
   };
 
   const compute = (
@@ -61,11 +68,13 @@ export function DepthRangePicker({
   ): { minDepth: number; maxDepth: number; minFade: number; maxFade: number } => {
     switch (handle) {
       case 'minDepth': {
-        const v = Math.max(0, Math.min(val, init.maxDepth));
+        const next = val === 0 ? 0 : init.minDepth + snap(val - init.minDepth);
+        const v = Math.max(0, Math.min(next, init.maxDepth));
         return { minDepth: v, maxDepth: init.maxDepth, minFade: Math.min(init.minFade, v), maxFade: init.maxFade };
       }
       case 'maxDepth': {
-        const v = Math.max(init.minDepth, Math.min(100, val));
+        const next = val === 100 ? 100 : init.maxDepth + snap(val - init.maxDepth);
+        const v = Math.max(init.minDepth, Math.min(100, next));
         return {
           minDepth: init.minDepth,
           maxDepth: v,
@@ -92,10 +101,14 @@ export function DepthRangePicker({
         };
       }
       case 'range': {
-        const delta = val - init.startVal;
+        const delta = snap(val - init.startVal);
         const width = init.maxDepth - init.minDepth;
-        let nMin = Math.round(init.minDepth + delta);
-        let nMax = Math.round(init.maxDepth + delta);
+        let nMin = init.minDepth + delta;
+        let nMax = init.maxDepth + delta;
+        if (!range) {
+          nMin = Math.round(nMin);
+          nMax = Math.round(nMax);
+        }
         if (nMin < 0) {
           nMin = 0;
           nMax = width;
@@ -118,6 +131,7 @@ export function DepthRangePicker({
 
   const beginDrag = (handle: string) => (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (cleanupDrag.current) return;
     e.preventDefault();
     e.stopPropagation();
     setActiveHandle(handle);
@@ -157,12 +171,15 @@ export function DepthRangePicker({
       if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId);
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       onChange(latest);
+      cleanupDrag.current?.();
+      setDragValues(null);
+    };
+
+    cleanupDrag.current = () => {
+      cleanupDrag.current = null;
       onDragStateChange?.(false);
       document.documentElement.style.touchAction = previousTouchAction;
       document.documentElement.style.userSelect = previousUserSelect;
-
-      requestAnimationFrame(() => setDragValues(null));
-
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerup', onUp);
       document.removeEventListener('pointercancel', onUp);
@@ -181,6 +198,10 @@ export function DepthRangePicker({
         : 'rgba(255,255,255,0.45)';
 
   const handleReset = () => {
+    if (range) {
+      range.onReset();
+      return;
+    }
     onChange({
       minDepth: defaultMinDepth,
       maxDepth: defaultMaxDepth,
@@ -190,11 +211,16 @@ export function DepthRangePicker({
   };
 
   const isDragging = activeHandle !== null;
+  const title = range?.label ?? t('editor.masks.depthRange.title');
+  const format = (percent: number) =>
+    range ? Number((range.min + (percent / 100) * (range.max - range.min)).toPrecision(8)) : percent;
 
   return (
     <div className="space-y-2">
-      <div
-        className="grid w-fit cursor-pointer"
+      <button
+        type="button"
+        aria-label={`${t('editor.masks.depthRange.reset')} ${title}`}
+        className="grid w-fit cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-accent"
         onClick={handleReset}
         onMouseEnter={() => setIsLabelHovered(true)}
         onMouseLeave={() => setIsLabelHovered(false)}
@@ -206,7 +232,7 @@ export function DepthRangePicker({
             isLabelHovered ? 'opacity-0' : 'opacity-100'
           }`}
         >
-          {t('editor.masks.depthRange.title')}
+          {title}
         </Text>
         <Text
           variant={TextVariants.label}
@@ -217,7 +243,7 @@ export function DepthRangePicker({
         >
           {t('editor.masks.depthRange.reset')}
         </Text>
-      </div>
+      </button>
       <div ref={trackRef} className="relative rounded-md overflow-hidden mt-2 select-none" style={{ height: 44 }}>
         {isDragging && (
           <div
@@ -280,19 +306,21 @@ export function DepthRangePicker({
           { pos: vals.minDepth, key: 'minDepth', main: true },
           { pos: vals.maxDepth, key: 'maxDepth', main: true },
           { pos: fadeRightEdge, key: 'fadeRight', main: false },
-        ].map(({ pos, key, main }) => (
-          <div
-            key={`line-${key}`}
-            className="absolute inset-y-0 pointer-events-none"
-            style={{
-              left: `${pos}%`,
-              transform: 'translateX(-50%)',
-              width: main ? 2 : 1,
-              background: handleColor(key, main),
-              transition: activeHandle ? 'none' : 'background 0.15s',
-            }}
-          />
-        ))}
+        ]
+          .filter(({ main }) => main || !range)
+          .map(({ pos, key, main }) => (
+            <div
+              key={`line-${key}`}
+              className="absolute inset-y-0 pointer-events-none"
+              style={{
+                left: `${pos}%`,
+                transform: 'translateX(-50%)',
+                width: main ? 2 : 1,
+                background: handleColor(key, main),
+                transition: activeHandle ? 'none' : 'background 0.15s',
+              }}
+            />
+          ))}
 
         <div
           className="absolute inset-y-0"
@@ -305,41 +333,70 @@ export function DepthRangePicker({
           onPointerDown={beginDrag('range')}
         />
 
-        {[
-          { pos: fadeLeftEdge, key: 'fadeLeft' },
-          { pos: fadeRightEdge, key: 'fadeRight' },
-        ].map(({ pos, key }) => (
-          <div
-            key={key}
-            className="absolute flex items-start justify-center cursor-ew-resize"
-            style={{ left: `${pos}%`, transform: 'translateX(-50%)', top: 0, height: '50%', width: 28, zIndex: 15 }}
-            onPointerDown={beginDrag(key)}
-          >
-            <svg width="8" height="5" viewBox="0 0 8 5" style={{ marginTop: 3 }}>
-              <polygon points="4,5 8,0 0,0" fill={handleColor(key, false)} />
-            </svg>
-          </div>
-        ))}
+        {!range &&
+          [
+            { pos: fadeLeftEdge, key: 'fadeLeft' },
+            { pos: fadeRightEdge, key: 'fadeRight' },
+          ].map(({ pos, key }) => (
+            <div
+              key={key}
+              className="absolute flex items-start justify-center cursor-ew-resize"
+              style={{ left: `${pos}%`, transform: 'translateX(-50%)', top: 0, height: '50%', width: 28, zIndex: 15 }}
+              onPointerDown={beginDrag(key)}
+            >
+              <svg width="8" height="5" viewBox="0 0 8 5" style={{ marginTop: 3 }}>
+                <polygon points="4,5 8,0 0,0" fill={handleColor(key, false)} />
+              </svg>
+            </div>
+          ))}
 
         {[
-          { pos: vals.minDepth, key: 'minDepth' },
-          { pos: vals.maxDepth, key: 'maxDepth' },
-        ].map(({ pos, key }) => (
+          { pos: vals.minDepth, key: 'minDepth', lower: true, top: Boolean(range) },
+          { pos: vals.maxDepth, key: 'maxDepth', lower: false, top: false },
+        ].map(({ pos, key, lower, top }) => (
           <div
             key={key}
-            className="absolute flex items-end justify-center cursor-ew-resize"
-            style={{ left: `${pos}%`, transform: 'translateX(-50%)', bottom: 0, height: '50%', width: 28, zIndex: 20 }}
+            className={`absolute flex justify-center cursor-ew-resize focus-visible:bg-accent/25 focus-visible:outline-hidden ${top ? 'items-start' : 'items-end'}`}
+            role={range ? 'slider' : undefined}
+            tabIndex={range ? 0 : undefined}
+            aria-label={range ? `${title} ${lower ? 1 : 2}` : undefined}
+            aria-valuemin={range ? format(lower ? 0 : vals.minDepth) : undefined}
+            aria-valuemax={range ? format(lower ? vals.maxDepth : 100) : undefined}
+            aria-valuenow={range ? format(pos) : undefined}
+            style={{
+              left: `${pos}%`,
+              transform: 'translateX(-50%)',
+              ...(top ? { top: 0 } : { bottom: 0 }),
+              height: '50%',
+              width: 28,
+              zIndex: 20,
+            }}
             onPointerDown={beginDrag(key)}
+            onKeyDown={(event) => {
+              if (!range) return;
+              const next = {
+                ArrowLeft: pos - stepPercent,
+                ArrowDown: pos - stepPercent,
+                ArrowRight: pos + stepPercent,
+                ArrowUp: pos + stepPercent,
+                Home: 0,
+                End: 100,
+              }[event.key];
+              if (next === undefined) return;
+              event.preventDefault();
+              event.stopPropagation();
+              onChange(compute(key, next, { ...vals, startVal: pos }));
+            }}
           >
-            <svg width="10" height="6" viewBox="0 0 10 6" style={{ marginBottom: 3 }}>
+            <svg width="10" height="6" viewBox="0 0 10 6" className={top ? 'mt-[3px] rotate-180' : 'mb-[3px]'}>
               <polygon points="5,0 10,6 0,6" fill={handleColor(key, true)} />
             </svg>
           </div>
         ))}
       </div>
       <Text as="div" variant={TextVariants.small} className="flex justify-between select-none px-1">
-        <span>{t('editor.masks.depthRange.near')}</span>
-        <span>{t('editor.masks.depthRange.far')}</span>
+        <span>{range ? format(vals.minDepth) : t('editor.masks.depthRange.near')}</span>
+        <span>{range ? format(vals.maxDepth) : t('editor.masks.depthRange.far')}</span>
       </Text>
     </div>
   );

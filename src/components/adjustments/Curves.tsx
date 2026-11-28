@@ -30,6 +30,7 @@ interface CurveGraphProps {
   setAdjustments(updater: (prev: any) => any): void;
   theme: string;
   onDragStateChange?: (isDragging: boolean) => void;
+  singleCurve?: { label: string; defaultPoints: Coord[] };
 }
 
 const DEFAULT_POINT_CURVES = getDefaultCurves();
@@ -275,7 +276,7 @@ function convertParametricToPoints(settings: ParametricCurveSettings): Array<Coo
 const POINT_HIT_RADIUS_PX = 12;
 const MIN_POINT_GAP_X = 1;
 
-function CurveGraph({ adjustments, setAdjustments, theme, onDragStateChange }: CurveGraphProps) {
+function CurveGraph({ adjustments, setAdjustments, theme, onDragStateChange, singleCurve }: CurveGraphProps) {
   const { t } = useTranslation();
   const { showContextMenu } = useContextMenu();
   const [curveMode, setCurveMode] = useState<'point' | 'parametric'>(adjustments.curveMode || 'point');
@@ -505,9 +506,10 @@ function CurveGraph({ adjustments, setAdjustments, theme, onDragStateChange }: C
   const isLightTheme = theme === Theme.Light || theme === Theme.Arctic;
   const histogramOpacity = isLightTheme ? 0.6 : 0.15;
 
-  const inactiveChannels = (Object.keys(CHANNEL_COLORS) as Array<ActiveChannel>).filter(
-    (channel) => channel !== activeChannel,
-  );
+  const inactiveChannels = singleCurve
+    ? []
+    : (Object.keys(CHANNEL_COLORS) as Array<ActiveChannel>).filter((channel) => channel !== activeChannel);
+  const defaultPoints = singleCurve?.defaultPoints ?? DEFAULT_POINT_CURVES[ActiveChannel.Luma];
 
   const activePoints: Array<Coord> = isParametricMode
     ? buildParametricPoints(activeParametricSettings)
@@ -608,10 +610,6 @@ function CurveGraph({ adjustments, setAdjustments, theme, onDragStateChange }: C
         };
       });
     } else {
-      const defaultPoints = [
-        { x: 0, y: 0 },
-        { x: 255, y: 255 },
-      ];
       setLocalPoints(defaultPoints);
       setAdjustments((prev: any) => ({
         ...prev,
@@ -624,7 +622,7 @@ function CurveGraph({ adjustments, setAdjustments, theme, onDragStateChange }: C
     e.preventDefault();
     e.stopPropagation();
 
-    const channelLabel = t(`adjustments.curves.channels.${activeChannel}`);
+    const channelLabel = singleCurve?.label ?? t(`adjustments.curves.channels.${activeChannel}`);
 
     if (isParametricMode) {
       const handleCopyParametric = () => {
@@ -736,10 +734,6 @@ function CurveGraph({ adjustments, setAdjustments, theme, onDragStateChange }: C
     };
 
     const handleReset = () => {
-      const defaultPoints = [
-        { x: 0, y: 0 },
-        { x: 255, y: 255 },
-      ];
       setLocalPoints(defaultPoints);
       localPointsRef.current = defaultPoints;
       setAdjustments((prev: any) => ({ ...prev, curves: { ...prev.curves, [activeChannel]: defaultPoints } }));
@@ -830,56 +824,72 @@ function CurveGraph({ adjustments, setAdjustments, theme, onDragStateChange }: C
 
   return (
     <div className="select-none touch-none" ref={containerRef}>
-      <div className="flex items-center justify-between gap-2 mb-2 mt-2">
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-surface-secondary shrink-0">
+      {singleCurve ? (
+        <div className="mb-2 mt-2 flex items-center justify-between gap-2">
+          <Text variant={TextVariants.label} className="[overflow-wrap:anywhere]">
+            {singleCurve.label}
+          </Text>
           <button
-            className={`w-8 h-8 rounded-md flex items-center justify-center transition-all ${
-              !isParametricMode ? 'bg-surface text-text-primary' : 'text-text-secondary hover:text-text-primary'
-            }`}
-            onClick={() => handleToggleMode('point')}
-            data-tooltip={t('adjustments.curves.pointCurve')}
             type="button"
+            onClick={handleDoubleClick}
+            aria-label={t('adjustments.curves.resetPoint', { channel: singleCurve.label })}
+            className="grid size-7 shrink-0 place-items-center rounded-md text-text-secondary hover:bg-surface hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent"
           >
-            <Spline size={16} />
-          </button>
-          <button
-            className={`w-8 h-8 rounded-md flex items-center justify-center transition-all ${
-              isParametricMode ? 'bg-surface text-text-primary' : 'text-text-secondary hover:text-text-primary'
-            }`}
-            onClick={() => handleToggleMode('parametric')}
-            data-tooltip={t('adjustments.curves.parametricCurve')}
-            type="button"
-          >
-            <Settings2 size={16} />
+            <RotateCcw size={14} aria-hidden="true" />
           </button>
         </div>
+      ) : (
+        <div className="flex items-center justify-between gap-2 mb-2 mt-2">
+          <div className="flex items-center gap-1 p-1 rounded-lg bg-surface-secondary shrink-0">
+            <button
+              className={`w-8 h-8 rounded-md flex items-center justify-center transition-all ${
+                !isParametricMode ? 'bg-surface text-text-primary' : 'text-text-secondary hover:text-text-primary'
+              }`}
+              onClick={() => handleToggleMode('point')}
+              data-tooltip={t('adjustments.curves.pointCurve')}
+              type="button"
+            >
+              <Spline size={16} />
+            </button>
+            <button
+              className={`w-8 h-8 rounded-md flex items-center justify-center transition-all ${
+                isParametricMode ? 'bg-surface text-text-primary' : 'text-text-secondary hover:text-text-primary'
+              }`}
+              onClick={() => handleToggleMode('parametric')}
+              data-tooltip={t('adjustments.curves.parametricCurve')}
+              type="button"
+            >
+              <Settings2 size={16} />
+            </button>
+          </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          {(Object.keys(CHANNEL_COLORS) as Array<ActiveChannel>).map((channel) => {
-            const selected = activeChannel === channel;
-            const channelLabel = t(`adjustments.curves.channels.${channel}`);
-            return (
-              <button
-                key={channel}
-                className={`w-7 h-7 rounded-full flex items-center justify-center transition-all ${
-                  selected ? 'ring-2 ring-offset-2 ring-offset-surface ring-accent' : 'bg-surface-secondary'
-                } ${channel === ActiveChannel.Luma ? 'text-text-primary' : ''}`}
-                onClick={() => setActiveChannel(channel)}
-                type="button"
-                style={{
-                  backgroundColor:
-                    channel !== ActiveChannel.Luma && !selected ? CHANNEL_COLORS[channel] + '40' : undefined,
-                }}
-                title={t('adjustments.curves.channelTitle', { channel: channelLabel })}
-              >
-                <Text variant={TextVariants.small} color={TextColors.primary} weight={TextWeights.bold}>
-                  {channelLabel.charAt(0).toUpperCase()}
-                </Text>
-              </button>
-            );
-          })}
+          <div className="flex items-center gap-1 shrink-0">
+            {(Object.keys(CHANNEL_COLORS) as Array<ActiveChannel>).map((channel) => {
+              const selected = activeChannel === channel;
+              const channelLabel = t(`adjustments.curves.channels.${channel}`);
+              return (
+                <button
+                  key={channel}
+                  className={`w-7 h-7 rounded-full flex items-center justify-center transition-all ${
+                    selected ? 'ring-2 ring-offset-2 ring-offset-surface ring-accent' : 'bg-surface-secondary'
+                  } ${channel === ActiveChannel.Luma ? 'text-text-primary' : ''}`}
+                  onClick={() => setActiveChannel(channel)}
+                  type="button"
+                  style={{
+                    backgroundColor:
+                      channel !== ActiveChannel.Luma && !selected ? CHANNEL_COLORS[channel] + '40' : undefined,
+                  }}
+                  title={t('adjustments.curves.channelTitle', { channel: channelLabel })}
+                >
+                  <Text variant={TextVariants.small} color={TextColors.primary} weight={TextWeights.bold}>
+                    {channelLabel.charAt(0).toUpperCase()}
+                  </Text>
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="relative">
         <div
@@ -889,7 +899,12 @@ function CurveGraph({ adjustments, setAdjustments, theme, onDragStateChange }: C
           onDoubleClick={handleDoubleClick}
           onContextMenu={handleContextMenu}
         >
-          <svg ref={svgRef} viewBox="0 0 255 255" className="w-full h-full overflow-visible">
+          <svg
+            ref={svgRef}
+            viewBox="0 0 255 255"
+            className="w-full h-full overflow-visible"
+            aria-label={singleCurve?.label}
+          >
             <path
               d={
                 isParametricMode
@@ -1126,6 +1141,33 @@ function CurveGraph({ adjustments, setAdjustments, theme, onDragStateChange }: C
         )}
       </AnimatePresence>
     </div>
+  );
+}
+
+export function PointCurve({
+  label,
+  points,
+  defaultPoints,
+  theme,
+  onChange,
+  onDragStateChange,
+}: {
+  label: string;
+  points: Coord[];
+  defaultPoints: Coord[];
+  theme: string;
+  onChange(points: Coord[]): void;
+  onDragStateChange?: CurveGraphProps['onDragStateChange'];
+}) {
+  const adjustments = { curves: { ...DEFAULT_POINT_CURVES, [ActiveChannel.Luma]: points } };
+  return (
+    <CurveGraph
+      adjustments={adjustments}
+      setAdjustments={(update) => onChange(update(adjustments).curves[ActiveChannel.Luma])}
+      theme={theme}
+      onDragStateChange={onDragStateChange}
+      singleCurve={{ label, defaultPoints }}
+    />
   );
 }
 

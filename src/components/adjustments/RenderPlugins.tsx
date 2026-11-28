@@ -8,20 +8,15 @@ import { v4 as uuidv4 } from 'uuid';
 import { useToolVisibility } from '../../context/ToolVisibilityContext';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { Invokes } from '../../types/invokes';
-import {
-  normalizePluginParameter,
-  type RenderPlugin,
-  type RenderPluginEffect,
-  type RenderPluginParameter,
-} from '../../types/renderPlugins';
+import type { RenderPlugin, RenderPluginEffect } from '../../types/renderPlugins';
 import { TextColors, TextVariants, TextWeights } from '../../types/typography';
 import type { Adjustments } from '../../utils/adjustments';
 import Dropdown from '../ui/Dropdown';
-import Slider from '../ui/Slider';
 import Switch from '../ui/Switch';
 import Text from '../ui/Text';
 import AdjustmentSubSection from './AdjustmentSubSection';
 import RenderPluginPanel from './RenderPluginPanel';
+import RenderPluginControls, { pluginSwitchClass } from './RenderPluginControls';
 
 interface Props {
   effects?: RenderPluginEffect[];
@@ -35,55 +30,6 @@ const seed = () => crypto.getRandomValues(new Uint32Array(1))[0];
 const stageOrder = ['sceneLinear', 'finishing', undefined] as const;
 const focusClass = 'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-text-primary';
 const iconButtonClass = `grid size-7 shrink-0 place-items-center rounded-md text-text-secondary enabled:hover:bg-surface enabled:hover:text-text-primary disabled:opacity-35 ${focusClass}`;
-const switchClass =
-  'gap-2 rounded-md [overflow-wrap:anywhere] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-text-primary [&>div]:shrink-0';
-
-function PluginControl({
-  parameter,
-  savedValue,
-  onChange,
-  onDragStateChange,
-}: {
-  parameter: RenderPluginParameter;
-  savedValue: number | undefined;
-  onChange(value: number): void;
-  onDragStateChange?: Props['onDragStateChange'];
-}) {
-  const { label } = parameter;
-  const value = normalizePluginParameter(parameter, savedValue);
-  if (parameter.type === 'dropdown') {
-    return (
-      <div className="space-y-1">
-        <Text variant={TextVariants.label} className="[overflow-wrap:anywhere]">
-          {label}
-        </Text>
-        <Dropdown ariaLabel={label} options={parameter.options} value={value} onChange={onChange} />
-      </div>
-    );
-  }
-  if (parameter.type === 'toggle') {
-    return (
-      <Switch
-        label={label}
-        checked={value === 1}
-        className={switchClass}
-        onChange={(checked) => onChange(Number(checked))}
-      />
-    );
-  }
-  return (
-    <Slider
-      label={label}
-      min={parameter.min}
-      max={parameter.max}
-      step={parameter.step}
-      defaultValue={parameter.default}
-      value={value}
-      onChange={(event) => onChange(Number(event.target.value))}
-      onDragStateChange={onDragStateChange}
-    />
-  );
-}
 
 export default function RenderPlugins({ effects = [], order, setAdjustments, onDragStateChange }: Props) {
   const { t } = useTranslation();
@@ -376,7 +322,7 @@ export default function RenderPlugins({ effects = [], order, setAdjustments, onD
                       <Switch
                         label={label}
                         checked={effect.enabled}
-                        className={switchClass}
+                        className={pluginSwitchClass}
                         onChange={(enabled) => updateEffect(effect.id, (current) => ({ ...current, enabled }))}
                       />
                       {plugins !== null && !plugin?.enabled && (
@@ -391,24 +337,26 @@ export default function RenderPlugins({ effects = [], order, setAdjustments, onD
                           </Text>
                         </div>
                       )}
-                      {effect.enabled &&
-                        plugin?.enabled &&
-                        plugin.parameters
-                          .filter(({ type }) => type !== 'hidden')
-                          .map((parameter) => (
-                            <PluginControl
-                              key={parameter.id}
-                              parameter={parameter}
-                              savedValue={effect.parameters?.[parameter.id]}
-                              onChange={(value) =>
-                                updateEffect(effect.id, (current) => ({
-                                  ...current,
-                                  parameters: { ...current.parameters, [parameter.id]: value },
-                                }))
-                              }
-                              onDragStateChange={onDragStateChange}
-                            />
-                          ))}
+                      {effect.enabled && plugin?.enabled && (
+                        <RenderPluginControls
+                          plugin={plugin}
+                          values={effect.parameters}
+                          curves={effect.curves}
+                          onChange={(patch) =>
+                            updateEffect(effect.id, (current) => ({
+                              ...current,
+                              parameters: { ...current.parameters, ...patch },
+                            }))
+                          }
+                          onCurveChange={(id, points) =>
+                            updateEffect(effect.id, (current) => ({
+                              ...current,
+                              curves: { ...current.curves, [id]: points },
+                            }))
+                          }
+                          onDragStateChange={onDragStateChange}
+                        />
+                      )}
                       {effect.enabled && plugin?.enabled && showPanel && (
                         <RenderPluginPanel plugin={plugin} effect={effect} />
                       )}

@@ -59,6 +59,7 @@ export default function ColorField({ color, disabled, field, label, onColorChang
           value={color}
         />
         <input
+          aria-label={`${label} (HEX)`}
           className="w-full bg-bg-primary text-center rounded-md p-1 border border-surface focus:border-accent focus:ring-accent"
           disabled={disabled}
           onBlur={field.resetText}

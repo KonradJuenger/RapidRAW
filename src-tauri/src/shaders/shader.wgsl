@@ -508,6 +508,31 @@ fn interpolate_cubic_hermite(x: f32, p1: Point, p2: Point, m1: f32, m2: f32) -> 
     return h00 * p1.y + h10 * m1 * dx + h01 * p2.y + h11 * m2 * dx;
 }
 
+fn evaluate_curve_segment(x: f32, p0: Point, p1: Point, p2: Point, p3: Point, first: bool, last: bool) -> f32 {
+    let delta_before = (p1.y - p0.y) / max(0.001, p1.x - p0.x);
+    let delta_current = (p2.y - p1.y) / max(0.001, p2.x - p1.x);
+    let delta_after = (p3.y - p2.y) / max(0.001, p3.x - p2.x);
+    var tangent_at_p1: f32;
+    var tangent_at_p2: f32;
+    if (first) { tangent_at_p1 = delta_current; } else {
+        if (delta_before * delta_current <= 0.0) { tangent_at_p1 = 0.0; } else { tangent_at_p1 = (delta_before + delta_current) / 2.0; }
+    }
+    if (last) { tangent_at_p2 = delta_current; } else {
+        if (delta_current * delta_after <= 0.0) { tangent_at_p2 = 0.0; } else { tangent_at_p2 = (delta_current + delta_after) / 2.0; }
+    }
+    if (delta_current != 0.0) {
+        let alpha = tangent_at_p1 / delta_current;
+        let beta = tangent_at_p2 / delta_current;
+        if (alpha * alpha + beta * beta > 9.0) {
+            let tau = 3.0 / sqrt(alpha * alpha + beta * beta);
+            tangent_at_p1 = tangent_at_p1 * tau;
+            tangent_at_p2 = tangent_at_p2 * tau;
+        }
+    }
+    let result_y = interpolate_cubic_hermite(x, p1, p2, tangent_at_p1, tangent_at_p2);
+    return clamp(result_y / 255.0, 0.0, 1.0);
+}
+
 const CURVE_SRC_GLOBAL: u32 = 0xFFFFFFFFu;
 
 fn curve_point(src: u32, ch: u32, i: u32) -> Point {
@@ -560,28 +585,7 @@ fn apply_curve(val: f32, src: u32, ch: u32, count: u32) -> f32 {
             let p1 = curve_point(src, ch, i);
             let p0 = curve_point(src, ch, select(i - 1u, 0u, i == 0u));
             let p3 = curve_point(src, ch, min(count - 1u, i + 2u));
-            let delta_before = (p1.y - p0.y) / max(0.001, p1.x - p0.x);
-            let delta_current = (p2.y - p1.y) / max(0.001, p2.x - p1.x);
-            let delta_after = (p3.y - p2.y) / max(0.001, p3.x - p2.x);
-            var tangent_at_p1: f32;
-            var tangent_at_p2: f32;
-            if (i == 0u) { tangent_at_p1 = delta_current; } else {
-                if (delta_before * delta_current <= 0.0) { tangent_at_p1 = 0.0; } else { tangent_at_p1 = (delta_before + delta_current) / 2.0; }
-            }
-            if (i + 1u == count - 1u) { tangent_at_p2 = delta_current; } else {
-                if (delta_current * delta_after <= 0.0) { tangent_at_p2 = 0.0; } else { tangent_at_p2 = (delta_current + delta_after) / 2.0; }
-            }
-            if (delta_current != 0.0) {
-                let alpha = tangent_at_p1 / delta_current;
-                let beta = tangent_at_p2 / delta_current;
-                if (alpha * alpha + beta * beta > 9.0) {
-                    let tau = 3.0 / sqrt(alpha * alpha + beta * beta);
-                    tangent_at_p1 = tangent_at_p1 * tau;
-                    tangent_at_p2 = tangent_at_p2 * tau;
-                }
-            }
-            let result_y = interpolate_cubic_hermite(x, p1, p2, tangent_at_p1, tangent_at_p2);
-            return clamp(result_y / 255.0, 0.0, 1.0);
+            return evaluate_curve_segment(x, p0, p1, p2, p3, i == 0u, i + 1u == count - 1u);
         }
     }
     return last.y / 255.0;

@@ -2,10 +2,11 @@
 
 In **Effects → Plugins**, choose **Install plugin**. On desktop, select `plugin.json` and keep its companion files beside it. On mobile, select all files for the package together. Choose the plugin under **Add effect** to apply it to the current photo.
 
-| Example                        | Package files                              | What it demonstrates                                                                             |
-| ------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| [Noise](noise)                 | `plugin.json`, `effect.wgsl`               | A deterministic noise shader with RapidRAW's Amount slider and seed controls.                    |
-| [Harmonizer Wheel](harmonizer) | `plugin.json`, `effect.wgsl`, `panel.html` | RapidRAW's Palette dropdown and Strength slider alongside an HTML color wheel with live preview. |
+| Example                        | Package files                              | What it demonstrates                                                                                   |
+| ------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| [Noise](noise)                 | `plugin.json`, `effect.wgsl`               | A deterministic noise shader with RapidRAW's Amount slider and seed controls.                          |
+| [Harmonizer Wheel](harmonizer) | `plugin.json`, `effect.wgsl`, `panel.html` | RapidRAW's Palette dropdown and Strength slider alongside an HTML color wheel with live preview.       |
+| [Color Tone](color-tone)       | `plugin.json`, `effect.wgsl`               | A color field, segmented buttons, a range picker, a color wheel, and a curve declared in the manifest. |
 
 Use **Installed plugins** to uninstall a package version. RapidRAW keeps the effect and its settings in each photo’s sidecar. Preview skips a missing version. To export, reinstall that version or turn off the effect on the photo.
 
@@ -43,12 +44,14 @@ fn effect(rgb: vec3f, params: PluginParams, pixel: vec2f, seed: u32, headroom: f
 
 Declare controls in the manifest's `parameters` array. RapidRAW renders them using its own UI and saves their numeric values with the photo. Each parameter requires an `id`, `label`, `type`, and numeric `default`. The array order defines the shader parameter indices and the display order of the standard controls.
 
-| `type`     | Additional fields                                                                                                              |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `slider`   | `min`, `max`, and `step`.                                                                                                      |
-| `dropdown` | An `options` array of `{ "label": "...", "value": 0 }` entries with distinct numeric values. The default must match an option. |
-| `toggle`   | Use `0` for off and `1` for on.                                                                                                |
-| `hidden`   | `min`, `max`, and `step`. Use this for numeric parameters edited by a custom panel.                                            |
+| `type`      | Additional fields                                                                                                                                       |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `slider`    | `min`, `max`, and `step`.                                                                                                                               |
+| `dropdown`  | An `options` array of `{ "label": "...", "value": 0 }` entries with distinct numeric values. The default must match an option.                          |
+| `segmented` | The same `options` and default rules as a dropdown. The choices appear as buttons.                                                                      |
+| `toggle`    | Use `0` for off and `1` for on.                                                                                                                         |
+| `color`     | The numeric default is a packed 24-bit sRGB color. For example, `16711680` is `#ff0000`. Cast the shader value to `u32` before extracting the channels. |
+| `hidden`    | `min`, `max`, and `step`. Use this for numeric parameters edited by a control group or custom panel.                                                    |
 
 Standard controls appear above any custom HTML panel.
 
@@ -60,6 +63,22 @@ Standard controls appear above any custom HTML panel.
   "default": 1
 }
 ```
+
+### Control groups and curves
+
+Add groups to the manifest's optional `controls` array. They appear below individual controls. Range pickers and color wheels bind to numeric `hidden` parameters using the group's ordered `parameters` list. Each ID can be bound to one group.
+
+| `type`       | Parameters in binding order                                                                                                                                               |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `range`      | Lower and upper endpoints with the same `min`, `max`, and `step` and ordered defaults. RapidRAW supplies the lower value first, even if the saved endpoints are reversed. |
+| `colorWheel` | Hue from 0 to 360, saturation from 0 to 100, and luminance from −100 to 100. The wheel's numeric sliders use a step of 1.                                                 |
+| `curve`      | Give the curve an `id`, `label`, and `defaultPoints`. Each point has `x` and `y` from 0 to 255. Supply at least two points with strictly increasing `x`.                  |
+
+```json
+{ "type": "range", "label": "Tonal range", "parameters": ["low", "high"] }
+```
+
+The curve uses RapidRAW's Point Curve editor. Click the graph to add a point, drag points to move them, and right-click an interior point to remove it. The photo sidecar stores the edited points by curve ID. In WGSL, call `curve(params, 0u, value)` to evaluate the first declared curve using RapidRAW's cubic Hermite interpolation. Curve indices count only curve groups, in manifest order. The input and result use the normalized 0–1 domain.
 
 ## Custom HTML panels
 
@@ -75,4 +94,4 @@ Put the panel's scripts and styles inline in `panel.html`. Let its content deter
 | `rapidraw.commit({ hue1: 42 })`  | Supply final values and save them as one undo step if they changed.                  |
 | `rapidraw.cancel()`              | Clear the panel's preview.                                                           |
 
-RapidRAW clamps numeric ranges and uses the manifest default for unavailable dropdown or toggle values. The panel receives updates when a standard control changes and can update those same parameters through the bridge. Switching photos, closing the panel, or undoing the saved edit invalidates a pending gesture. Export uses the saved values and shader independently of the panel.
+RapidRAW clamps numeric ranges and uses the manifest default for unavailable choices or toggle values. The panel receives updates when a standard control changes and can update those same parameters through the bridge. Switching photos, closing the panel, or undoing the saved edit invalidates a pending gesture. Export uses the saved values and shader independently of the panel.

@@ -1,0 +1,42 @@
+{
+  "apiVersion": 1,
+  "id": "rapidraw.example.color-tone",
+  "version": 2,
+  "name": "Color Tone",
+  "stage": "finishing",
+  "parameters": [
+    { "id": "tint", "label": "Tint", "type": "color", "default": 16762965 },
+    {
+      "id": "mix",
+      "label": "Tint strength",
+      "type": "segmented",
+      "default": 0.2,
+      "options": [
+        { "label": "Soft", "value": 0.08 },
+        { "label": "Normal", "value": 0.2 },
+        { "label": "Strong", "value": 0.45 }
+      ]
+    },
+    { "id": "low", "label": "Lower bound", "type": "hidden", "min": 0, "max": 1, "step": 0.01, "default": 0.1 },
+    { "id": "high", "label": "Upper bound", "type": "hidden", "min": 0, "max": 1, "step": 0.01, "default": 0.9 },
+    { "id": "hue", "label": "Hue", "type": "hidden", "min": 0, "max": 360, "step": 1, "default": 30 },
+    { "id": "sat", "label": "Saturation", "type": "hidden", "min": 0, "max": 100, "step": 1, "default": 0 },
+    { "id": "lum", "label": "Luminance", "type": "hidden", "min": -100, "max": 100, "step": 1, "default": 0 }
+  ],
+  "controls": [
+    { "type": "range", "label": "Tonal range", "parameters": ["low", "high"] },
+    { "type": "colorWheel", "label": "Color balance", "parameters": ["hue", "sat", "lum"] },
+    {
+      "type": "curve",
+      "id": "tone",
+      "label": "Tone curve",
+      "defaultPoints": [
+        { "x": 0, "y": 0 },
+        { "x": 64, "y": 58 },
+        { "x": 128, "y": 128 },
+        { "x": 192, "y": 199 },
+        { "x": 255, "y": 255 }
+      ]
+    }
+  ]
+}

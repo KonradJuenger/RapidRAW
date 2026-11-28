@@ -29,6 +29,8 @@ struct Manifest {
     shader: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     panel: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    controls: Vec<ControlGroup>,
 }
 
 #[derive(Serialize)]
@@ -42,6 +44,7 @@ pub struct PluginInfo {
     uses_seed: bool,
     has_panel: bool,
     enabled: bool,
+    controls: Vec<ControlGroup>,
 }
 
 impl From<&InstalledPlugin> for PluginInfo {
@@ -56,6 +59,7 @@ impl From<&InstalledPlugin> for PluginInfo {
             uses_seed: manifest.uses_seed,
             has_panel: manifest.panel.is_some(),
             enabled: plugin.is_enabled(),
+            controls: manifest.controls.clone(),
         }
     }
 }
@@ -90,7 +94,9 @@ struct Parameter {
 enum ParameterControl {
     Slider,
     Dropdown,
+    Segmented,
     Toggle,
+    Color,
     Hidden,
 }
 
@@ -101,10 +107,44 @@ struct ParameterOption {
     value: f32,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum ControlGroup {
+    Range {
+        label: String,
+        parameters: [String; 2],
+    },
+    ColorWheel {
+        label: String,
+        parameters: [String; 3],
+    },
+    Curve {
+        id: String,
+        label: String,
+        default_points: Vec<CurvePoint>,
+    },
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CurvePoint {
+    x: f32,
+    y: f32,
+}
+
+const RGB_MAX: f32 = 16_777_215.0;
+
 impl Parameter {
     fn has_choice(&self, value: f32) -> bool {
         match self.control {
-            ParameterControl::Dropdown => self.options.iter().any(|option| option.value == value),
+            ParameterControl::Dropdown | ParameterControl::Segmented => {
+                self.options.iter().any(|option| option.value == value)
+            }
             ParameterControl::Toggle => value == 0.0 || value == 1.0,
             _ => false,
         }
@@ -116,7 +156,7 @@ impl Parameter {
         }
         let has_range = self.min.is_some() || self.max.is_some() || self.step.is_some();
         match self.control {
-            ParameterControl::Dropdown => {
+            ParameterControl::Dropdown | ParameterControl::Segmented => {
                 let mut values = BTreeSet::new();
                 !has_range
                     && self.has_choice(self.default)
@@ -133,6 +173,12 @@ impl Parameter {
             ParameterControl::Toggle => {
                 !has_range && self.options.is_empty() && self.has_choice(self.default)
             }
+            ParameterControl::Color => {
+                !has_range
+                    && self.options.is_empty()
+                    && (0.0..=RGB_MAX).contains(&self.default)
+                    && self.default.fract() == 0.0
+            }
             ParameterControl::Slider | ParameterControl::Hidden => {
                 let (Some(min), Some(max), Some(step)) = (self.min, self.max, self.step) else {
                     return false;
@@ -148,6 +194,9 @@ impl Parameter {
     }
 
     fn normalize(&self, value: f32) -> f32 {
+        if matches!(self.control, ParameterControl::Color) {
+            return value.clamp(0.0, RGB_MAX).round();
+        }
         match (self.min, self.max) {
             (Some(min), Some(max)) => value.clamp(min, max),
             _ if self.has_choice(value) => value,
@@ -162,6 +211,8 @@ struct InstalledPlugin {
     shader_digest: blake3::Hash,
     symbols: BTreeSet<String>,
     enabled: AtomicBool,
+    range_pairs: Vec<(usize, usize)>,
+    curve_count: usize,
 }
 
 impl InstalledPlugin {
@@ -177,6 +228,8 @@ struct EffectInstance {
     version: u32,
     #[serde(default)]
     parameters: BTreeMap<String, f32>,
+    #[serde(default)]
+    curves: BTreeMap<String, Vec<CurvePoint>>,
     #[serde(default)]
     seed: u32,
 }
@@ -198,6 +251,7 @@ const SHADER_ENV: &str = r#"
 struct PluginParams {
     offset: u32,
     count: u32,
+    curve_count: u32,
 }
 
 fn random(pixel: vec2f, seed: u32) -> f32 {
@@ -258,9 +312,10 @@ fn validate_shader(shader: &str) -> Result<BTreeSet<String>, String> {
     // Parse the module against only the public API before it sees the host shader.
     let source = format!(
         "{SHADER_ENV}\nfn param(params: PluginParams, index: u32) -> f32 {{ return 0.0; }}\n\
+         fn curve(params: PluginParams, index: u32, input: f32) -> f32 {{ return input; }}\n\
          {shader}\n\
          @compute @workgroup_size(1) fn rr_validate_signature() {{\n\
-             let color: vec3f = effect(vec3f(0.0), PluginParams(0u, 0u), vec2f(0.0), 0u, 1.0);\n\
+             let color: vec3f = effect(vec3f(0.0), PluginParams(0u, 0u, 0u), vec2f(0.0), 0u, 1.0);\n\
          }}"
     );
     let module =
@@ -316,6 +371,83 @@ fn parse_package(bytes: &[u8]) -> Result<InstalledPlugin, String> {
     validate_package(serde_json::from_slice(bytes).map_err(|err| err.to_string())?)
 }
 
+fn valid_curve(points: &[CurvePoint]) -> bool {
+    points.len() >= 2
+        && points
+            .iter()
+            .all(|p| (0.0..=255.0).contains(&p.x) && (0.0..=255.0).contains(&p.y))
+        && points.windows(2).all(|pair| pair[0].x < pair[1].x)
+}
+
+fn validate_controls(manifest: &Manifest) -> Result<(Vec<(usize, usize)>, usize), String> {
+    let parameters: BTreeMap<_, _> = manifest
+        .parameters
+        .iter()
+        .enumerate()
+        .map(|(index, parameter)| (parameter.id.as_str(), (index, parameter)))
+        .collect();
+    let mut bound = BTreeSet::new();
+    let mut curves = BTreeSet::new();
+    let mut range_pairs = Vec::new();
+    for control in &manifest.controls {
+        let mut bindings = |ids: &[String]| -> Option<Vec<_>> {
+            ids.iter()
+                .map(|id| {
+                    let binding = *parameters.get(id.as_str())?;
+                    (matches!(binding.1.control, ParameterControl::Hidden)
+                        && bound.insert(id.clone()))
+                    .then_some(binding)
+                })
+                .collect()
+        };
+        let label = match control {
+            ControlGroup::Range { label, .. }
+            | ControlGroup::ColorWheel { label, .. }
+            | ControlGroup::Curve { label, .. } => label,
+        };
+        let invalid = || format!("Invalid plugin control: {label}");
+        if !valid_label(label) {
+            return Err(invalid());
+        }
+        match control {
+            ControlGroup::Range { parameters, .. } => {
+                let pairs = bindings(parameters).ok_or_else(invalid)?;
+                let [(lo, lower), (hi, upper)] = pairs.as_slice() else {
+                    unreachable!()
+                };
+                if lower.min != upper.min
+                    || lower.max != upper.max
+                    || lower.step != upper.step
+                    || lower.default > upper.default
+                {
+                    return Err(invalid());
+                }
+                range_pairs.push((*lo, *hi));
+            }
+            ControlGroup::ColorWheel { parameters, .. } => {
+                let values = bindings(parameters).ok_or_else(invalid)?;
+                if !values
+                    .iter()
+                    .zip([(0.0, 360.0), (0.0, 100.0), (-100.0, 100.0)])
+                    .all(|((_, parameter), (min, max))| {
+                        parameter.min == Some(min) && parameter.max == Some(max)
+                    })
+                {
+                    return Err(invalid());
+                }
+            }
+            ControlGroup::Curve {
+                id, default_points, ..
+            } => {
+                if !valid_id(id) || !curves.insert(id) || !valid_curve(default_points) {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+    Ok((range_pairs, curves.len()))
+}
+
 fn validate_package(mut manifest: Manifest) -> Result<InstalledPlugin, String> {
     if manifest.api_version != 1 || manifest.version == 0 {
         return Err("Unsupported render plugin version".into());
@@ -340,12 +472,14 @@ fn validate_package(mut manifest: Manifest) -> Result<InstalledPlugin, String> {
             return Err(format!("Invalid plugin parameter: {}", parameter.id));
         }
     }
+    let (range_pairs, curve_count) = validate_controls(&manifest)?;
     manifest.shader = manifest.shader.replace("\r\n", "\n");
     manifest.shader.truncate(manifest.shader.trim_end().len());
     let symbols = validate_shader(&manifest.shader)?;
     let canonical = serde_json::to_vec(&manifest).map_err(|err| err.to_string())?;
     let mut shader_hash = blake3::Hasher::new();
     shader_hash.update(&[manifest.stage as u8]);
+    shader_hash.update(&(curve_count as u64).to_le_bytes());
     shader_hash.update(&(manifest.parameters.len() as u64).to_le_bytes());
     shader_hash.update(manifest.shader.as_bytes());
     Ok(InstalledPlugin {
@@ -354,6 +488,8 @@ fn validate_package(mut manifest: Manifest) -> Result<InstalledPlugin, String> {
         shader_digest: shader_hash.finalize(),
         symbols,
         enabled: AtomicBool::new(true),
+        range_pairs,
+        curve_count,
     })
 }
 
@@ -641,6 +777,8 @@ fn build_render_plan(
     installed: &Registry,
 ) -> Result<RenderPlan, String> {
     let mut plan = RenderPlan::default();
+    let mut curve_offsets = Vec::new();
+    let mut curve_data = Vec::new();
     for value in active(adjustments) {
         let instance: EffectInstance = match serde_json::from_value(value.clone()) {
             Ok(instance) => instance,
@@ -674,18 +812,52 @@ fn build_render_plan(
                 .unwrap_or(parameter.default);
             plan.uniforms.push(parameter.normalize(value).to_bits());
         }
+        for &(lower, upper) in &plugin.range_pairs {
+            let lower = param_offset + lower;
+            let upper = param_offset + upper;
+            if f32::from_bits(plan.uniforms[lower]) > f32::from_bits(plan.uniforms[upper]) {
+                plan.uniforms.swap(lower, upper);
+            }
+        }
         let seed_offset = plan.uniforms.len();
         plan.uniforms.push(if plugin.manifest.uses_seed {
             instance.seed
         } else {
             0
         });
+        for control in &plugin.manifest.controls {
+            let ControlGroup::Curve {
+                id, default_points, ..
+            } = control
+            else {
+                continue;
+            };
+            let points = instance
+                .curves
+                .get(id)
+                .filter(|points| valid_curve(points))
+                .unwrap_or(default_points);
+            curve_offsets.push((plan.uniforms.len(), curve_data.len()));
+            plan.uniforms.push(0);
+            curve_data.push(points.len() as u32);
+            curve_data.extend(
+                points
+                    .iter()
+                    .flat_map(|point| [point.x.to_bits(), point.y.to_bits()]),
+            );
+        }
         plan.plugins.push(EffectPass {
             plugin: Arc::clone(plugin),
             param_offset,
             seed_offset,
         });
     }
+    // Keep shader offsets stable when editing a curve changes its point count.
+    let payload_offset = plan.uniforms.len();
+    for (slot, offset) in curve_offsets {
+        plan.uniforms[slot] = (payload_offset + offset) as u32;
+    }
+    plan.uniforms.extend(curve_data);
     Ok(plan)
 }
 
@@ -730,8 +902,16 @@ pub fn sample_cross_stage_plan() -> RenderPlan {
     .into();
     let plugin = parse_package(&serde_json::to_vec(&manifest).unwrap()).unwrap();
     registry.insert((manifest.id, manifest.version), Arc::new(plugin));
+    let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../examples/render-plugins/color-tone/plugin.json");
+    let color_tone = read_plugin_package(&manifest_path).unwrap();
+    let color_tone_key = (color_tone.manifest.id.clone(), color_tone.manifest.version);
+    registry.insert(color_tone_key, Arc::new(color_tone));
     build_render_plan(
         &serde_json::json!({"pluginEffects": [
+            {"pluginId": "rapidraw.example.color-tone", "version": 2, "curves": {"tone": [
+                {"x": 0, "y": 0}, {"x": 110, "y": 180}, {"x": 254, "y": 230}
+            ]}},
             {"pluginId": "rapidraw.example.noise", "version": 2, "seed": 42},
             {"pluginId": "rapidraw.example.exposure", "version": 1},
         ]}),
@@ -749,12 +929,92 @@ mod tests {
     #[test]
     fn desktop_installs_each_example_from_its_manifest() {
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/render-plugins");
-        for (folder, has_panel) in [("noise", false), ("harmonizer", true)] {
+        for (folder, has_panel) in [
+            ("noise", false),
+            ("harmonizer", true),
+            ("color-tone", false),
+        ] {
             let plugin =
                 Arc::new(read_plugin_package(&examples.join(folder).join("plugin.json")).unwrap());
             assert_eq!(plugin.manifest.panel.is_some(), has_panel);
             validate_composed_shader(plugin).unwrap();
         }
+    }
+
+    #[test]
+    fn grouped_controls_keep_shader_parameter_order_and_sort_range_values() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/render-plugins/color-tone/plugin.json");
+        let plugin = read_plugin_package(&manifest).unwrap();
+        let mut invalid = plugin.manifest.clone();
+        if let ControlGroup::Range { parameters, .. } = &mut invalid.controls[0] {
+            parameters[1] = "tint".into();
+        }
+        assert!(
+            validate_package(invalid)
+                .err()
+                .unwrap()
+                .contains("Tonal range")
+        );
+
+        let mut invalid = plugin.manifest.clone();
+        if let ControlGroup::ColorWheel { parameters, .. } = &mut invalid.controls[1] {
+            parameters[2] = "hue".into();
+        }
+        assert!(
+            validate_package(invalid)
+                .err()
+                .unwrap()
+                .contains("Color balance")
+        );
+
+        let mut invalid = plugin.manifest.clone();
+        if let ControlGroup::Curve { default_points, .. } = &mut invalid.controls[2] {
+            default_points.reverse();
+        }
+        assert!(
+            validate_package(invalid)
+                .err()
+                .unwrap()
+                .contains("Tone curve")
+        );
+
+        let mut registry = sample_registry();
+        registry.insert(
+            (plugin.manifest.id.clone(), plugin.manifest.version),
+            Arc::new(plugin),
+        );
+        let mut adjustments = json!({"pluginEffects": [
+            {
+                "pluginId": "rapidraw.example.color-tone",
+                "version": 2,
+                "parameters": {"tint": 16777216, "mix": 0.45, "low": 0.8, "high": 0.2, "hue": 540}
+            },
+            {"pluginId": "rapidraw.example.noise", "version": 2, "seed": 42}
+        ]});
+        let defaults = build_render_plan(&adjustments, true, &registry).unwrap();
+        adjustments["pluginEffects"][0]["curves"] = json!({"tone": [
+            {"x": 0, "y": 0}, {"x": 110, "y": 180}, {"x": 254, "y": 230}
+        ]});
+        let edited = build_render_plan(&adjustments, true, &registry).unwrap();
+        assert_eq!(defaults.shader_key(), edited.shader_key());
+        assert_eq!(
+            defaults.shader_source(String::new()),
+            edited.shader_source(String::new())
+        );
+        let values: Vec<_> = edited.uniforms[..7]
+            .iter()
+            .copied()
+            .map(f32::from_bits)
+            .collect();
+        assert_eq!(values, [16_777_215.0, 0.45, 0.2, 0.8, 360.0, 0.0, 0.0]);
+        assert_eq!(&edited.uniforms[7..12], [0, 11, 0.035f32.to_bits(), 42, 3]);
+        let points: Vec<_> = edited.uniforms[12..]
+            .iter()
+            .copied()
+            .map(f32::from_bits)
+            .collect();
+        assert_eq!(points, [0.0, 0.0, 110.0, 180.0, 254.0, 230.0]);
     }
 
     #[test]
@@ -1001,6 +1261,27 @@ impl RenderPlan {
              fn param(params: PluginParams, index: u32) -> f32 {{\n\
                  if index >= params.count {{ return 0.0; }}\n\
                  return bitcast<f32>(adjustments.plugin_parameters[params.offset + index]);\n\
+             }}\n\
+             fn plugin_curve_point(offset: u32, index: u32) -> Point {{\n\
+                 let word = offset + 1u + index * 2u;\n\
+                 return Point(bitcast<f32>(adjustments.plugin_parameters[word]), bitcast<f32>(adjustments.plugin_parameters[word + 1u]), 0.0, 0.0);\n\
+             }}\n\
+             fn curve(params: PluginParams, index: u32, input: f32) -> f32 {{\n\
+                 if index >= params.curve_count {{ return input; }}\n\
+                 let offset = adjustments.plugin_parameters[params.offset + params.count + 1u + index];\n\
+                 let count = adjustments.plugin_parameters[offset];\n\
+                 let x = input * 255.0;\n\
+                 let first = plugin_curve_point(offset, 0u);\n\
+                 let last = plugin_curve_point(offset, count - 1u);\n\
+                 if x <= first.x {{ return first.y / 255.0; }}\n\
+                 if x >= last.x {{ return last.y / 255.0; }}\n\
+                 var lo = 0u;\n\
+                 var hi = count - 1u;\n\
+                 while hi - lo > 1u {{\n\
+                     let mid = lo + (hi - lo) / 2u;\n\
+                     if x <= plugin_curve_point(offset, mid).x {{ hi = mid; }} else {{ lo = mid; }}\n\
+                 }}\n\
+                 return evaluate_curve_segment(x, plugin_curve_point(offset, select(lo - 1u, 0u, lo == 0u)), plugin_curve_point(offset, lo), plugin_curve_point(offset, hi), plugin_curve_point(offset, min(hi + 1u, count - 1u)), lo == 0u, hi == count - 1u);\n\
              }}\n"
         );
         let mut scene = String::new();
@@ -1020,8 +1301,9 @@ impl RenderPlan {
                 ..
             } = pass;
             let param_count = plugin.manifest.parameters.len();
+            let curve_count = plugin.curve_count;
             calls.push_str(&format!(
-                "let plugin_result_{index} = {prefix}effect({color}, PluginParams({param_offset}u, {param_count}u), plugin_pixel, adjustments.plugin_parameters[{seed_offset}u], adjustments.global.hdr_headroom);\n\
+                "let plugin_result_{index} = {prefix}effect({color}, PluginParams({param_offset}u, {param_count}u, {curve_count}u), plugin_pixel, adjustments.plugin_parameters[{seed_offset}u], adjustments.global.hdr_headroom);\n\
                  let plugin_finite_{index} = (bitcast<vec3u>(plugin_result_{index}) & vec3u(0x7f800000u)) != vec3u(0x7f800000u);\n\
                  {color} = select({color}, plugin_result_{index}, plugin_finite_{index});\n"
             ));
