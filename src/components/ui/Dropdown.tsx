@@ -38,7 +38,9 @@ const Dropdown = <T extends React.Key>({
 }: DropdownProps<T>) => {
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const initialOptionDirection = useRef<1 | -1 | null>(null);
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
   const [opensUp, setOpensUp] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -67,8 +69,21 @@ const Dropdown = <T extends React.Key>({
   }, [isOpen]);
 
   const handleSelect = (option: OptionItem<T>) => {
+    if (disabled || option.disabled) return;
     onChange(option.value);
     setIsOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  const focusOption = (direction: 1 | -1) => {
+    const options = Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>('button[role="option"]:enabled') ?? [],
+    );
+    if (!options.length) return;
+    const current = options.findIndex((option) => option === document.activeElement);
+    const next =
+      current < 0 && direction === -1 ? options.length - 1 : (current + direction + options.length) % options.length;
+    options[next].focus();
   };
 
   const filteredOptions = useMemo(() => {
@@ -97,6 +112,10 @@ const Dropdown = <T extends React.Key>({
     };
 
     place();
+    if (initialOptionDirection.current !== null) {
+      focusOption(initialOptionDirection.current);
+      initialOptionDirection.current = null;
+    }
     window.addEventListener('scroll', place, true);
     window.addEventListener('resize', place);
     return () => {
@@ -111,22 +130,41 @@ const Dropdown = <T extends React.Key>({
   };
 
   const handleContainerKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && isOpen) {
       e.stopPropagation();
       setIsOpen(false);
+      triggerRef.current?.focus();
       return;
     }
 
-    if (e.key === 'Enter') {
-      if (isOpen && filteredOptions.length === 1) {
-        e.stopPropagation();
+    if (!disabled && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.stopPropagation();
+      e.preventDefault();
+      const direction = e.key === 'ArrowDown' ? 1 : -1;
+      if (isOpen) {
+        focusOption(direction);
+      } else {
+        initialOptionDirection.current = direction;
+        setIsOpen(true);
+      }
+      return;
+    }
+
+    if (e.key === 'Enter' || e.key === ' ') {
+      const target = e.target;
+      if (e.key === ' ' && target === searchInputRef.current) return;
+      e.stopPropagation();
+      if (target instanceof HTMLButtonElement && target.getAttribute('role') === 'option') {
+        e.preventDefault();
+        target.click();
+      } else if (e.key === 'Enter' && isOpen && filteredOptions.length === 1 && target === searchInputRef.current) {
         e.preventDefault();
         handleSelect(filteredOptions[0]);
       }
       return;
     }
 
-    if (e.target === searchInputRef.current) return;
+    if (e.target === searchInputRef.current || disabled) return;
 
     if (isPrintableKey(e)) {
       e.stopPropagation();
@@ -141,6 +179,7 @@ const Dropdown = <T extends React.Key>({
   return (
     <div className={`relative ${className}`} ref={dropdownRef} onKeyDown={handleContainerKeyDown}>
       <button
+        ref={triggerRef}
         aria-expanded={isOpen}
         aria-haspopup="listbox"
         disabled={disabled}
@@ -152,11 +191,16 @@ const Dropdown = <T extends React.Key>({
         onClick={() => setIsOpen(!isOpen)}
         type="button"
       >
-        <Text as="span" variant={TextVariants.label} color={TextColors.primary}>
+        <Text
+          as="span"
+          variant={TextVariants.label}
+          color={TextColors.primary}
+          className="min-w-0 [overflow-wrap:anywhere]"
+        >
           {selectedOption ? selectedOption.label : placeholder}
         </Text>
         <ChevronDown
-          className={`${TEXT_COLOR_KEYS[TextColors.secondary]} transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
+          className={`${TEXT_COLOR_KEYS[TextColors.secondary]} shrink-0 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
           size={20}
         />
       </button>
@@ -200,7 +244,7 @@ const Dropdown = <T extends React.Key>({
                       disabled={option.disabled}
                       className={clsx(
                         'w-full text-left px-3 py-2 rounded-md flex items-center justify-between',
-                        'transition-colors duration-150',
+                        'transition-colors duration-150 focus-visible:bg-bg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
                         {
                           'bg-bg-primary': isSelected,
                           'hover:bg-bg-primary': !option.disabled,
@@ -210,7 +254,11 @@ const Dropdown = <T extends React.Key>({
                       role="option"
                       aria-selected={isSelected}
                     >
-                      <Text color={TextColors.primary} weight={isSelected ? TextWeights.semibold : TextWeights.normal}>
+                      <Text
+                        color={TextColors.primary}
+                        weight={isSelected ? TextWeights.semibold : TextWeights.normal}
+                        className="min-w-0 [overflow-wrap:anywhere]"
+                      >
                         {option.label}
                       </Text>
                       {isSelected && <Check size={16} className={TEXT_COLOR_KEYS[TextColors.primary]} />}

@@ -11,6 +11,7 @@ import { Invokes } from '../../types/invokes';
 import type { RenderPlugin, RenderPluginEffect } from '../../types/renderPlugins';
 import { TextColors, TextVariants, TextWeights } from '../../types/typography';
 import type { Adjustments } from '../../utils/adjustments';
+import Dropdown from '../ui/Dropdown';
 import Slider from '../ui/Slider';
 import Switch from '../ui/Switch';
 import Text from '../ui/Text';
@@ -219,33 +220,21 @@ export default function RenderPlugins({ effects = [], order, setAdjustments, onD
         )}
         <div className="flex flex-wrap items-stretch gap-2">
           {hasPlugins && (
-            <div className="relative min-w-0 flex-1 basis-28">
-              <select
-                aria-label={addLabel}
-                className={`min-h-9 w-full appearance-none truncate rounded-md border border-border-color bg-surface py-1.5 pr-7 pl-2.5 text-sm text-text-primary ${focusClass}`}
-                value=""
-                disabled={busy}
-                onChange={(event) => add(event.target.value)}
-              >
-                <option value="" disabled>
-                  {addLabel}
-                </option>
-                {available.map((plugin) => (
-                  <option key={pluginKey(plugin.id, plugin.version)} value={pluginKey(plugin.id, plugin.version)}>
-                    {t('adjustments.effects.renderPlugins.option', {
-                      name: plugin.name,
-                      version: plugin.version,
-                      stage: stageLabel(plugin.stage),
-                    })}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                size={14}
-                aria-hidden="true"
-                className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-text-secondary"
-              />
-            </div>
+            <Dropdown
+              className="min-w-0 flex-1 basis-28"
+              placeholder={addLabel}
+              value={null}
+              disabled={busy}
+              onChange={add}
+              options={available.map((plugin) => ({
+                value: pluginKey(plugin.id, plugin.version),
+                label: t('adjustments.effects.renderPlugins.option', {
+                  name: plugin.name,
+                  version: plugin.version,
+                  stage: stageLabel(plugin.stage),
+                }),
+              }))}
+            />
           )}
           <button
             type="button"
