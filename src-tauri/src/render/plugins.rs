@@ -724,7 +724,7 @@ pub fn fingerprints(adjustments: &Value) -> Vec<Option<blake3::Hash>> {
         .map(|value| {
             let instance: EffectInstance = serde_json::from_value(value.clone()).ok()?;
             installed
-                .get(&(instance.plugin_id, instance.version))
+                .get(&(instance.plugin_id.clone(), instance.version))
                 .filter(|plugin| plugin.is_enabled() && instance.matches_digest(plugin))
                 .map(|plugin| plugin.digest)
         })
