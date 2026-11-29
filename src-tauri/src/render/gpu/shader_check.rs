@@ -1,10 +1,14 @@
 use crate::app::state::GpuImageEntry;
 use crate::render::gpu::context::GpuContext;
 use crate::render::gpu::processor::{
-    GpuProcessor, RenderOutputPrecision, RenderRequest, RenderedPixels,
+    GpuProcessor, RenderOutputPrecision, RenderRequest, RenderedPixels, Roi,
 };
 use image::{DynamicImage, Rgb, RgbImage};
 use std::sync::{Arc, Mutex};
+
+// Cross the renderer’s 2048-pixel tile boundary with a partial final workgroup.
+const TEST_WIDTH: u32 = 2053;
+const TEST_HEIGHT: u32 = 32;
 
 enum CheckError {
     NoAdapter(String),
@@ -70,7 +74,8 @@ fn check(backend: &str, plugin_test: bool) -> Result<String, CheckError> {
         motion_blur: Default::default(),
     };
 
-    let processor = GpuProcessor::new(context.clone(), 512, 512).map_err(CheckError::Failed)?;
+    let processor =
+        GpuProcessor::new(context.clone(), TEST_WIDTH, TEST_HEIGHT).map_err(CheckError::Failed)?;
     let mut decode_errors = Vec::new();
     let description = if plugin_test {
         check_plugin_output(&context, &processor).map_err(CheckError::Failed)?;
@@ -110,10 +115,12 @@ fn check(backend: &str, plugin_test: bool) -> Result<String, CheckError> {
 }
 
 fn check_plugin_output(context: &GpuContext, processor: &GpuProcessor) -> Result<(), String> {
-    let size = 32;
-    let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(size, size, Rgb([128; 3])));
+    let (width, height) = (TEST_WIDTH, TEST_HEIGHT);
+    let image = DynamicImage::ImageRgb8(RgbImage::from_fn(width, height, |x, _| {
+        Rgb([96 + (x % 4) as u8 * 16; 3])
+    }));
     let slot = crate::render::gpu::compute::upload_image(context, &image);
-    let guided = processor.build_guided_coeffs(&slot.view, size, size, 0, false);
+    let guided = processor.build_guided_coeffs(&slot.view, width, height, 0, false);
     let input = GpuImageEntry {
         footage: false,
         id: 0,
@@ -124,24 +131,39 @@ fn check_plugin_output(context: &GpuContext, processor: &GpuProcessor) -> Result
         haze_view: guided.haze,
         airlight_view: guided.airlight,
         is_raw: 0,
-        width: size,
-        height: size,
+        width,
+        height,
         transform_key: 0,
         source_identity: 0,
     };
-    let mask = processor.mask_view(&[], size, size, None);
+    let mask = processor.mask_view(&[], width, height, None);
     let clean = crate::render::plugins::resolve(&serde_json::Value::Null, false)?;
     let noise = crate::render::plugins::sample_plan();
     let plugins = crate::render::plugins::sample_cross_stage_plan();
+    use crate::render::plugins::sample_compute_plan;
+    use serde_json::json;
+    let effect = |id: &str, params| json!({"pluginId":format!("rapidraw.example.{id}"),"version":1,"parameters":params});
+    let clahe = sample_compute_plan(json!([effect("clahe", json!({"amount":1.0}))]));
+    let zero_clahe = sample_compute_plan(json!([effect("clahe", json!({"amount":0.0}))]));
+    let blur = effect("box-blur", json!({"radius":2}));
+    let blurred = sample_compute_plan(json!([blur]));
+    let noise_instance = json!({"pluginId":"rapidraw.example.noise","version":2,"seed":42});
+    let combined = sample_compute_plan(json!([
+        blur,
+        blur,
+        noise_instance,
+        effect("clahe", json!({"amount":1.0})),
+        noise_instance
+    ]));
     for precision in [
         RenderOutputPrecision::EightBit,
         RenderOutputPrecision::SixteenBit,
         RenderOutputPrecision::Float,
     ] {
-        let render = |plan: &crate::render::plugins::RenderPlan| {
+        let render_region = |plan: &crate::render::plugins::RenderPlan, roi| {
             let adjustment_values = serde_json::json!({});
             let pipeline = super::plugin_pipeline::prepare(context, plan, precision, false, || {})?;
-            let (pixels, ..) = processor.run(
+            let (pixels, ..) = processor.run_with_plugins(
                 &input,
                 &mask,
                 RenderRequest {
@@ -154,11 +176,11 @@ fn check_plugin_output(context: &GpuContext, processor: &GpuProcessor) -> Result
                     mask_bitmaps: &[],
                     mask_cache_key: None,
                     lut: None,
-                    roi: None,
+                    roi,
                     hsl_probe: false,
                     motion_blur: Default::default(),
                 },
-                pipeline.map(|pipeline| (plan.uniforms.as_slice(), pipeline)),
+                pipeline.map(|pipeline| (plan, pipeline)),
                 false,
                 precision,
             )?;
@@ -167,11 +189,50 @@ fn check_plugin_output(context: &GpuContext, processor: &GpuProcessor) -> Result
                 RenderedPixels::U16(data) => data,
             })
         };
+        let render = |plan| render_region(plan, None);
         let base = render(&clean)?;
         let noisy = render(&noise)?;
         let effect = render(&plugins)?;
         if noisy == base || noisy == effect || effect != render(&plugins)? {
             return Err("Both plugin stages should change the rendered pixels reproducibly".into());
+        }
+        let softened = render(&blurred)?;
+        let stacked = render(&combined)?;
+        if precision.is_high() {
+            let roi = Roi {
+                x: 2045,
+                y: 10,
+                width: 8,
+                height: 1,
+            };
+            let start = ((roi.y * width + roi.x) * 4) as usize;
+            if render_region(&combined, Some(roi))?
+                != stacked[start..start + roi.width as usize * 4]
+            {
+                return Err(
+                    "Compute plugin ROI differs from the full frame across a render tile boundary"
+                        .into(),
+                );
+            }
+        }
+        if softened == base || softened == stacked {
+            return Err("Ordered compute effects did not change the image".into());
+        }
+        let equalized = render(&clahe)?;
+        if equalized == base
+            || equalized != render(&clahe)?
+            || !base.iter().zip(render(&zero_clahe)?).all(|(&a, b)| {
+                a.abs_diff(b)
+                    <= match precision {
+                        RenderOutputPrecision::SixteenBit => 40,
+                        _ => 1,
+                    }
+            })
+        {
+            return Err(
+                "CLAHE should change contrast reproducibly and preserve pixels at zero amount"
+                    .into(),
+            );
         }
     }
     Ok(())

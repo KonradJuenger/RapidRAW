@@ -1,7 +1,7 @@
 use super::context::GpuContext;
 use super::pipelines::output_shader_source;
 use super::processor::RenderOutputPrecision;
-use crate::render::plugins::RenderPlan;
+use crate::render::plugins::{RenderPlan, Stage};
 use crate::render::uniforms::AllAdjustments;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -12,7 +12,20 @@ pub const READY_EVENT: &str = "render-plugin-pipeline-ready";
 pub const FAILED_EVENT: &str = "render-plugin-pipeline-failed";
 
 type Key = (RenderOutputPrecision, blake3::Hash);
-type ResultSlot = Arc<OnceLock<Result<wgpu::ComputePipeline, String>>>;
+#[derive(Clone)]
+pub(super) struct CompiledStack {
+    pub steps: Vec<ComputeStep>,
+    pub output: wgpu::ComputePipeline,
+}
+
+#[derive(Clone)]
+pub(super) struct ComputeStep {
+    pub index: usize,
+    pub upstream: Option<wgpu::ComputePipeline>,
+    pub passes: Vec<(wgpu::ComputePipeline, [u32; 3])>,
+}
+
+type ResultSlot = Arc<OnceLock<Result<CompiledStack, String>>>;
 const CACHED_PIPELINES: usize = 16;
 
 #[derive(Default)]
@@ -40,7 +53,7 @@ pub(super) fn prepare(
     precision: RenderOutputPrecision,
     preview: bool,
     on_ready: fn(),
-) -> Result<Option<wgpu::ComputePipeline>, String> {
+) -> Result<Option<CompiledStack>, String> {
     if plan.is_empty() {
         return Ok(None);
     }
@@ -165,7 +178,132 @@ fn compile_pipeline(
     context: &GpuContext,
     plan: &RenderPlan,
     precision: RenderOutputPrecision,
-) -> Result<wgpu::ComputePipeline, String> {
+) -> Result<CompiledStack, String> {
+    let device = &context.device;
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let result = compile_stack(context, plan, precision);
+    let invalid = pollster::block_on(validation.pop());
+    let out_of_memory = pollster::block_on(memory.pop());
+    let internal_error = pollster::block_on(internal.pop());
+    invalid
+        .or(out_of_memory)
+        .or(internal_error)
+        .map_or(result, |err| Err(err.to_string()))
+}
+
+fn compile_stack(
+    context: &GpuContext,
+    plan: &RenderPlan,
+    precision: RenderOutputPrecision,
+) -> Result<CompiledStack, String> {
+    let mut steps = Vec::new();
+    let mut resume = None;
+    for (segment, next) in plan.segments() {
+        let end = next.map(|i| plan.compute_effect(i).2);
+        let target = if end.is_some() {
+            RenderOutputPrecision::Float
+        } else {
+            precision
+        };
+        let upstream = if resume.is_some() && resume == end && segment.is_empty() {
+            None
+        } else {
+            let host = segment_source(output_shader_source(target), resume, end);
+            Some(compile_host(context, segment.shader_source(host), target))
+        };
+        let Some(index) = next else {
+            return Ok(CompiledStack {
+                steps,
+                output: upstream.unwrap(),
+            });
+        };
+        let (compute, source, _) = plan.compute_effect(index);
+        let parsed =
+            wgpu::naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
+        let module = context
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Compute plugin"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+        let mut passes = Vec::new();
+        for pass in &compute.passes {
+            let pipeline =
+                context
+                    .device
+                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some(&pass.entry),
+                        layout: None,
+                        module: &module,
+                        entry_point: Some(&pass.entry),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    });
+            let entry = parsed
+                .entry_points
+                .iter()
+                .find(|e| e.name == pass.entry)
+                .ok_or("Missing compute entry point")?;
+            passes.push((pipeline, entry.workgroup_size));
+        }
+        steps.push(ComputeStep {
+            index,
+            upstream,
+            passes,
+        });
+        resume = end;
+    }
+    unreachable!("A render plan always has an output segment")
+}
+
+fn segment_source(mut source: String, resume: Option<Stage>, end: Option<Stage>) -> String {
+    let marker = |stage| match stage {
+        Stage::SceneLinear => "// RENDER_PLUGIN_SCENE_LINEAR",
+        Stage::Finishing => "// RENDER_PLUGIN_FINISHING",
+    };
+    if let Some(stage) = resume {
+        let workgroup_begin = source.find("// RENDER_PLUGIN_WORKGROUP_BEGIN").unwrap();
+        let workgroup_end = source.find("// RENDER_PLUGIN_WORKGROUP_END").unwrap();
+        source.replace_range(workgroup_begin..workgroup_end, "");
+        let begin = source.find("// RENDER_PLUGIN_DEVELOP").unwrap();
+        let stop = source.find(marker(stage)).unwrap();
+        let setup = match stage {
+            Stage::SceneLinear => {
+                r#"
+                var composite_rgb_linear = color_from_texture.rgb;
+                let is_monochrome = has_feature(F_MONOCHROME) && adjustments.global.monochrome.enabled == 1u;
+                var t_brightness = adjustments.global.brightness;
+                for (var i = 0u; has_feature(F_MASKS) && i < adjustments.mask_count; i++) {
+                    let influence = get_mask_influence(i, absolute_coord);
+                    if influence > 0.001 { t_brightness += adjustments.mask_adjustments[i].brightness * influence; }
+                }
+            "#
+            }
+            Stage::Finishing => "var final_rgb = color_from_texture.rgb;\n",
+        };
+        source.replace_range(begin..stop, setup);
+    }
+    if let Some(stage) = end {
+        let stop = source.find(marker(stage)).unwrap() + marker(stage).len();
+        source.truncate(stop);
+        let color = match stage {
+            Stage::SceneLinear => "composite_rgb_linear",
+            Stage::Finishing => "final_rgb",
+        };
+        source.push_str(&format!(
+            "\nstore_output(id.xy, vec4f({color},original_alpha));\n}}"
+        ));
+    }
+    source
+}
+
+fn compile_host(
+    context: &GpuContext,
+    source: String,
+    precision: RenderOutputPrecision,
+) -> wgpu::ComputePipeline {
     let pipelines = context.pipelines();
     let device = &context.device;
     let layout = if precision.is_high() {
@@ -173,21 +311,16 @@ fn compile_pipeline(
     } else {
         &pipelines.main_pipeline_layout
     };
-    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Render Plugin Shader"),
-        source: wgpu::ShaderSource::Wgsl(
-            plan.shader_source(output_shader_source(precision)).into(),
-        ),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
     });
     let constants: &[(&str, f64)] = if precision.is_high() {
         &[("HIGH_PRECISION_OUTPUT", 1.0)]
     } else {
         &[]
     };
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("Render Plugin Pipeline"),
         layout: Some(layout),
         module: &shader,
@@ -197,12 +330,5 @@ fn compile_pipeline(
             ..Default::default()
         },
         cache: None,
-    });
-    let invalid = pollster::block_on(validation.pop());
-    let out_of_memory = pollster::block_on(memory.pop());
-    let internal_error = pollster::block_on(internal.pop());
-    invalid
-        .or(out_of_memory)
-        .or(internal_error)
-        .map_or(Ok(pipeline), |err| Err(err.to_string()))
+    })
 }

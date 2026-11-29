@@ -6,12 +6,14 @@ In **Effects → Plugins**, choose **Install plugin**. On desktop, select `plugi
 | ------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
 | [Noise](noise)                 | `plugin.json`, `effect.wgsl`               | A deterministic noise shader with RapidRAW's Amount slider and seed controls.                          |
 | [Color Tone](color-tone)       | `plugin.json`, `effect.wgsl`               | A color field, segmented buttons, a range picker, a color wheel, and a curve declared in the manifest. |
+| [Box Blur](box-blur)           | `plugin.json`, `effect.wgsl`               | Two compute passes share an intermediate image.                                                        |
+| [CLAHE](clahe)                 | `plugin.json`, `effect.wgsl`               | Contrast-limited adaptive histogram equalization with Amount and Clip limit sliders.                   |
 
 Use **Installed plugins** to uninstall a package version. RapidRAW keeps the effect and its settings in each photo’s sidecar. Preview skips a missing version. To export, reinstall that version or turn off the effect on the photo.
 
 ## Shader contract
 
-Set a unique package `id`, use `apiVersion: 1`, and start at `version: 1`. Release a new version when changing a package. Saved edits refer to an exact ID and version.
+Set a unique package `id`, choose API version 1 for a pixel effect or 2 for a compute effect, and start at `version: 1`. Release a new version when changing a package. Saved edits refer to an exact ID and version.
 
 Choose one pipeline stage in the manifest.
 
@@ -20,9 +22,9 @@ Choose one pipeline stage in the manifest.
 | `sceneLinear` | Linear Rec.2020 RGB after RapidRAW has composited the adjustments and before its tone mapping. Previously rendered images retain their baked tone mapping. |
 | `finishing`   | Developed Rec.2020 RGB with the extended sRGB transfer curve, after the built-in LUT and grain and before output color conversion.                         |
 
-Within a stage, RapidRAW runs enabled effects in the displayed order. Each gets the RGB returned by the effect before it. Both stages process one pixel at a time, with GPU bindings and dispatch owned by RapidRAW. Use shader modules from sources you trust, since the effects use the editor's GPU.
+Within a stage, RapidRAW runs enabled effects in the displayed order. Each receives the previous effect’s output. RapidRAW fuses consecutive pixel effects and supplies a full-frame GPU texture to compute effects. Use shader modules from sources you trust, since the effects use the editor's GPU.
 
-Define `effect` and any helpers it uses in `effect.wgsl`.
+For a pixel effect, define `effect` and any helpers it uses in `effect.wgsl`.
 
 ```wgsl
 fn effect(rgb: vec3f, params: PluginParams, pixel: vec2f, seed: u32, headroom: f32) -> vec3f {
@@ -38,6 +40,19 @@ fn effect(rgb: vec3f, params: PluginParams, pixel: vec2f, seed: u32, headroom: f
 | `pixel`    | Pixel center in the framed image on a grid with a 4096-unit long edge. Tile origins are included. Cropping reframes the grid, and different preview resolutions sample it at different positions. |
 | `seed`     | Saved unsigned seed for packages that declare `usesSeed: true`. `random(pixel, seed)` returns a deterministic value in `[0, 1)`.                                                                  |
 | `headroom` | The current render target's linear HDR headroom. SDR uses 1.                                                                                                                                      |
+
+### Compute effects (API 2)
+
+Declare `compute.passes` in execution order. Each pass names a WGSL compute entry point in `effect.wgsl`. Its `bindings` object maps each used group-0 binding number to a resource name. A later pass can read an earlier pass’s writes. Use `"dispatch": "image"` for a 2D workgroup grid covering the image, with a bounds check in WGSL for partial workgroups. Use an explicit [x, y, z] array for a fixed number of **workgroups**.
+
+| Resource      | Contract                                                                                                                                                                                                                                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `input`       | Read-only, full-frame `texture_2d<f32>` at the selected stage. Use `textureDimensions` for the current render resolution.                                                                                                                                                                                          |
+| `output`      | Same-size `texture_storage_2d<rgba16float, write>`. Write all RGBA pixels, including alpha. RGB uses the selected stage’s working space and can exceed 1.                                                                                                                                                          |
+| `params`      | Read-only storage array of u32 words. Word 0 is the saved seed. Word 1 is linear HDR headroom. Numeric parameters follow in manifest order. Decode headroom and parameters with `bitcast<f32>`. Each declared curve then appends a point count and pairs of f32 x/y words in the editor’s 0–255 domain.            |
+| Named scratch | In `compute.resources`, declare a same-size RGBA16F texture with `"image"`, a zero-initialized buffer with `{"bufferWords": N}`, or an image-sized buffer with `{"wordsPerPixel": N}`. Each word is four bytes. Fully write scratch textures before reading them. Resources are private to this effect invocation. |
+
+Compute passes run on the GPU in preview, thumbnail generation, and export. Preview resolution can differ from export, so choose pixel or normalized coordinates according to the effect. The Box Blur package shows how two passes bind the same WGSL texture declarations to different images. CLAHE shows fixed dispatches, atomic histogram buffers, and an image-sized apply pass.
 
 ## Standard controls
 

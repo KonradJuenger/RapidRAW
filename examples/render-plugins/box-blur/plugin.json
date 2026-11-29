@@ -1,0 +1,17 @@
+{
+  "apiVersion": 2,
+  "id": "rapidraw.example.box-blur",
+  "version": 1,
+  "name": "Box Blur",
+  "stage": "sceneLinear",
+  "parameters": [
+    { "id": "radius", "label": "Radius (pixels)", "type": "slider", "min": 0, "max": 32, "step": 1, "default": 4 }
+  ],
+  "compute": {
+    "resources": { "temporary": "image" },
+    "passes": [
+      { "entry": "horizontal", "bindings": { "0": "input", "1": "temporary", "2": "params" }, "dispatch": "image" },
+      { "entry": "vertical", "bindings": { "0": "temporary", "1": "output", "2": "params" }, "dispatch": "image" }
+    ]
+  }
+}

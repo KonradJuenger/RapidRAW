@@ -1,0 +1,19 @@
+{
+  "apiVersion": 2,
+  "id": "rapidraw.example.clahe",
+  "version": 1,
+  "name": "CLAHE",
+  "stage": "finishing",
+  "parameters": [
+    { "id": "amount", "label": "Amount", "type": "slider", "min": 0, "max": 1, "step": 0.01, "default": 0.5 },
+    { "id": "clip_limit", "label": "Clip limit", "type": "slider", "min": 1, "max": 16, "step": 0.1, "default": 2 }
+  ],
+  "compute": {
+    "resources": { "histograms": { "bufferWords": 4096 }, "maps": { "bufferWords": 4160 } },
+    "passes": [
+      { "entry": "histogram", "bindings": { "0": "input", "1": "histograms" }, "dispatch": [64, 64, 1] },
+      { "entry": "build_maps", "bindings": { "1": "histograms", "2": "maps", "3": "params" }, "dispatch": [8, 8, 1] },
+      { "entry": "apply", "bindings": { "0": "input", "2": "maps", "3": "params", "4": "output" }, "dispatch": "image" }
+    ]
+  }
+}

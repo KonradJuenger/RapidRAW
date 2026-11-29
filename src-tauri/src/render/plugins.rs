@@ -10,6 +10,9 @@ use tauri::{Emitter, Manager};
 use crate::render::gpu::pipelines::output_shader_source;
 use crate::render::gpu::processor::RenderOutputPrecision;
 
+pub(crate) mod compute;
+use compute::Compute;
+
 type PluginKey = (String, u32);
 type Registry = BTreeMap<PluginKey, Arc<InstalledPlugin>>;
 static INSTALLED: LazyLock<Mutex<Registry>> = LazyLock::new(Mutex::default);
@@ -23,6 +26,8 @@ struct Manifest {
     version: u32,
     name: String,
     stage: Stage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    compute: Option<Compute>,
     parameters: Vec<Parameter>,
     #[serde(default)]
     uses_seed: bool,
@@ -62,9 +67,9 @@ impl From<&InstalledPlugin> for PluginInfo {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Stage {
+pub(crate) enum Stage {
     SceneLinear,
     Finishing,
 }
@@ -456,7 +461,9 @@ fn validate_controls(manifest: &Manifest) -> Result<(Vec<(usize, usize)>, usize)
 }
 
 fn validate_package(mut manifest: Manifest) -> Result<InstalledPlugin, String> {
-    if manifest.api_version != 1 || manifest.version == 0 {
+    if manifest.api_version != (if manifest.compute.is_some() { 2 } else { 1 })
+        || manifest.version == 0
+    {
         return Err("Unsupported render plugin version".into());
     }
     if !valid_id(&manifest.id) || !valid_label(&manifest.name) {
@@ -475,12 +482,20 @@ fn validate_package(mut manifest: Manifest) -> Result<InstalledPlugin, String> {
     let (range_pairs, curve_count) = validate_controls(&manifest)?;
     manifest.shader = manifest.shader.replace("\r\n", "\n");
     manifest.shader.truncate(manifest.shader.trim_end().len());
-    let symbols = validate_shader(&manifest.shader)?;
+    let symbols = if let Some(compute) = &manifest.compute {
+        compute.validate(&manifest.shader)?;
+        BTreeSet::new()
+    } else {
+        validate_shader(&manifest.shader)?
+    };
     let canonical = serde_json::to_vec(&manifest).map_err(|err| err.to_string())?;
     let mut shader_hash = blake3::Hasher::new();
     shader_hash.update(&[manifest.stage as u8]);
     shader_hash.update(&(curve_count as u64).to_le_bytes());
     shader_hash.update(&(manifest.parameters.len() as u64).to_le_bytes());
+    if let Some(compute) = &manifest.compute {
+        shader_hash.update(&serde_json::to_vec(compute).map_err(|e| e.to_string())?);
+    }
     shader_hash.update(manifest.shader.as_bytes());
     Ok(InstalledPlugin {
         manifest,
@@ -863,6 +878,25 @@ pub fn sample_plan() -> RenderPlan {
 }
 
 #[cfg(test)]
+pub fn sample_compute_plan(effects: Value) -> RenderPlan {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/render-plugins");
+    let mut registry = sample_registry();
+    for folder in ["clahe", "box-blur"] {
+        let plugin = read_plugin_package(&root.join(folder).join("plugin.json")).unwrap();
+        registry.insert(
+            (plugin.manifest.id.clone(), plugin.manifest.version),
+            Arc::new(plugin),
+        );
+    }
+    build_render_plan(
+        &serde_json::json!({"pluginEffects": effects}),
+        true,
+        &registry,
+    )
+    .unwrap()
+}
+
+#[cfg(test)]
 pub fn sample_cross_stage_plan() -> RenderPlan {
     let mut registry = sample_registry();
     let mut manifest = registry.values().next().unwrap().manifest.clone();
@@ -905,9 +939,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn compute_manifest_rejects_invalid_dispatch_and_bindings() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/render-plugins/box-blur/plugin.json");
+        let manifest = read_plugin_package(&path).unwrap().manifest;
+        let mut json = serde_json::to_value(manifest).unwrap();
+        json["compute"]["passes"][0]["dispatch"] = json!([0, 1, 1]);
+        assert!(parse_package(&serde_json::to_vec(&json).unwrap()).is_err());
+        json["compute"]["passes"][0]["dispatch"] = json!("image");
+        json["compute"]["passes"][0]["bindings"]["1"] = json!("input");
+        assert!(parse_package(&serde_json::to_vec(&json).unwrap()).is_err());
+    }
+
+    #[test]
     fn desktop_installs_each_example_from_its_manifest() {
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/render-plugins");
-        for folder in ["noise", "color-tone"] {
+        for folder in ["noise", "color-tone", "clahe", "box-blur"] {
             let plugin =
                 Arc::new(read_plugin_package(&examples.join(folder).join("plugin.json")).unwrap());
             validate_composed_shader(plugin).unwrap();
@@ -1214,6 +1261,48 @@ impl RenderPlan {
             .join(", ")
     }
 
+    pub(crate) fn segments(&self) -> Vec<(RenderPlan, Option<usize>)> {
+        let mut segments = Vec::new();
+        let mut segment = RenderPlan::default();
+        for stage in [Stage::SceneLinear, Stage::Finishing] {
+            for (index, pass) in self
+                .plugins
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.plugin.manifest.stage == stage)
+            {
+                if pass.plugin.manifest.compute.is_some() {
+                    segments.push((std::mem::take(&mut segment), Some(index)));
+                } else {
+                    segment.plugins.push(pass.clone());
+                }
+            }
+        }
+        segments.push((segment, None));
+        segments
+    }
+
+    pub(crate) fn compute_effect(&self, index: usize) -> (&Compute, &str, Stage) {
+        let manifest = &self.plugins[index].plugin.manifest;
+        (
+            manifest.compute.as_ref().unwrap(),
+            &manifest.shader,
+            manifest.stage,
+        )
+    }
+
+    pub(crate) fn compute_parameters(&self, index: usize, headroom: f32) -> Vec<u32> {
+        let pass = &self.plugins[index];
+        let mut words = vec![self.uniforms[pass.seed_offset], headroom.to_bits()];
+        words.extend_from_slice(&self.uniforms[pass.param_offset..pass.seed_offset]);
+        for curve in 0..pass.plugin.curve_count {
+            let offset = self.uniforms[pass.seed_offset + 1 + curve] as usize;
+            let end = offset + 1 + 2 * self.uniforms[offset] as usize;
+            words.extend_from_slice(&self.uniforms[offset..end]);
+        }
+        words
+    }
+
     pub fn shader_source(&self, host: String) -> String {
         let mut functions = format!(
             "{SHADER_ENV}\n\
@@ -1278,6 +1367,9 @@ impl RenderPlan {
 }
 
 fn validate_composed_shader(plugin: Arc<InstalledPlugin>) -> Result<(), String> {
+    if plugin.manifest.compute.is_some() {
+        return Ok(());
+    }
     let seed_offset = plugin.manifest.parameters.len();
     let plan = RenderPlan {
         plugins: vec![EffectPass {

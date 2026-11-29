@@ -2065,6 +2065,7 @@ fn main(
     let current_ref_dim = min(full_dims.x, full_dims.y);
     let scale = max(0.1, current_ref_dim / REFERENCE_DIMENSION);
 
+    // RENDER_PLUGIN_WORKGROUP_BEGIN
     if ((FEATURES & F_NOISE_REDUCTION) != 0u && nr_enabled()) {
         let group_origin = group_id.xy * 8u + vec2<u32>(adjustments.tile_offset_x, adjustments.tile_offset_y);
         let local_i = vec2<i32>(local_id.xy);
@@ -2078,6 +2079,7 @@ fn main(
         workgroupBarrier();
     }
 
+    // RENDER_PLUGIN_WORKGROUP_END
     let out_dims = vec2<u32>(textureDimensions(output_texture));
     if (id.x >= out_dims.x || id.y >= out_dims.y) { return; }
 
@@ -2090,6 +2092,7 @@ fn main(
     let color_from_texture = textureLoad(input_texture, absolute_coord, 0);
     let original_alpha = color_from_texture.a;
 
+    // RENDER_PLUGIN_DEVELOP
     var initial_linear_rgb: vec3<f32>;
     let is_raw = adjustments.global.is_raw_image;
     if (is_raw == 0u) {

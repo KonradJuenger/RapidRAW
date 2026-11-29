@@ -390,11 +390,11 @@ fn process_and_get_dynamic_image_inner(
     } else {
         1.0
     };
-    let (processed_pixels, out_w, out_h, out_x, out_y) = processor.run(
+    let (processed_pixels, out_w, out_h, out_x, out_y) = processor.run_with_plugins(
         input,
         &mask_view,
         request,
-        pipeline.map(|pipeline| (plugins.uniforms.as_slice(), pipeline)),
+        pipeline.map(|pipeline| (plugins, pipeline)),
         output_to_display,
         output_precision,
     )?;
