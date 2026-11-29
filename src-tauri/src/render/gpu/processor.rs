@@ -43,6 +43,7 @@ impl RenderOutputPrecision {
     }
 }
 
+#[derive(Clone)]
 pub struct RenderRequest<'a> {
     pub adjustments: AllAdjustments,
     pub mask_bitmaps: &'a [ImageBuffer<Luma<u8>, Vec<u8>>],
@@ -1575,7 +1576,97 @@ impl GpuProcessor {
         buffer.clone()
     }
 
-    pub fn run(
+    pub(super) fn run_with_plugins(
+        &self,
+        input: &GpuImageEntry,
+        mask: &wgpu::TextureView,
+        request: RenderRequest,
+        plugins: Option<(
+            &crate::render::plugins::RenderPlan,
+            super::plugin_pipeline::CompiledStack,
+        )>,
+        output_to_display: bool,
+        precision: RenderOutputPrecision,
+    ) -> Result<(RenderedPixels, u32, u32, u32, u32), String> {
+        let Some((plan, stack)) = plugins.filter(|_| !request.hsl_probe) else {
+            return self.run_tiles(
+                input,
+                mask,
+                request,
+                None,
+                output_to_display,
+                precision,
+                None,
+                None,
+            );
+        };
+        let final_pipeline = Some((plan.uniforms.as_slice(), stack.output));
+        if stack.steps.is_empty() {
+            return self.run_tiles(
+                input,
+                mask,
+                request,
+                final_pipeline,
+                output_to_display,
+                precision,
+                None,
+                None,
+            );
+        }
+        super::compute::encode(&self.context, |encoder| {
+            let mut previous: Option<super::compute::Tex> = None;
+            for step in stack.steps {
+                if let Some(pipeline) = step.upstream {
+                    // The tiled renderer submits independently of this encoder.
+                    if previous.is_some() {
+                        encoder.submit_pending();
+                    }
+                    let image = encoder.texture(
+                        "Plugin stage input",
+                        (input.width, input.height),
+                        super::compute::IMAGE_FORMAT,
+                    );
+                    let mut full = request.clone();
+                    full.roi = None;
+                    self.run_tiles(
+                        input,
+                        mask,
+                        full,
+                        Some((&plan.uniforms, pipeline)),
+                        false,
+                        RenderOutputPrecision::Float,
+                        previous.as_ref().map(|s| &s.view),
+                        Some(&image.texture),
+                    )?;
+                    previous = Some(image);
+                }
+                let params =
+                    plan.compute_parameters(step.index, request.adjustments.global.hdr_headroom);
+                previous = Some(super::plugin_compute::dispatch(
+                    encoder,
+                    plan.compute_effect(step.index).0,
+                    &step.passes,
+                    previous
+                        .as_deref()
+                        .expect("First compute effect has an upstream render"),
+                    &params,
+                )?);
+            }
+            encoder.submit_pending();
+            self.run_tiles(
+                input,
+                mask,
+                request,
+                final_pipeline,
+                output_to_display,
+                precision,
+                previous.as_ref().map(|s| &s.view),
+                None,
+            )
+        })?
+    }
+
+    fn run_tiles(
         &self,
         input: &GpuImageEntry,
         mask_texture_view: &wgpu::TextureView,
@@ -1583,11 +1674,13 @@ impl GpuProcessor {
         plugin_pipeline: Option<(&[u32], wgpu::ComputePipeline)>,
         output_to_display: bool,
         output_precision: RenderOutputPrecision,
+        stage_input: Option<&wgpu::TextureView>,
+        intermediate: Option<&wgpu::Texture>,
     ) -> Result<(RenderedPixels, u32, u32, u32, u32), String> {
         if request.lut.is_none() {
             request.adjustments.global.has_lut = 0;
         }
-        let input_texture_view = &input.texture_view;
+        let input_texture_view = stage_input.unwrap_or(&input.texture_view);
         let gf_coeffs_view = &input.gf_coeffs_view;
         let tone_base_view = &input.tone_base_view;
         let haze_view = &input.haze_view;
@@ -1652,7 +1745,9 @@ impl GpuProcessor {
         };
 
         let adjustments = request.adjustments;
-        let light = match crate::effects::light::LightJob::new(input.id, &adjustments) {
+        let light = match crate::effects::light::LightJob::new(input.id, &adjustments)
+            .filter(|_| stage_input.is_none())
+        {
             Some(job) => Some(self.light_maps(input, job)?),
             None => None,
         };
@@ -1668,7 +1763,7 @@ impl GpuProcessor {
         const TILE_SIZE: u32 = 2048;
         const TILE_OVERLAP: u32 = 128;
 
-        let output_len = if output_to_display {
+        let output_len = if output_to_display || intermediate.is_some() {
             0
         } else {
             (out_width * out_height * 4) as usize
@@ -1818,7 +1913,8 @@ impl GpuProcessor {
                         .any(|m| m.sharpness != 0.0);
 
                 let need_grain_softness = adjustments.global.grain_softness > 0.0;
-                let did_create_sharpness_blur = (need_sharpen || need_grain_softness)
+                let did_create_sharpness_blur = stage_input.is_none()
+                    && (need_sharpen || need_grain_softness)
                     && run_blur(1.0, &self.sharpness_blur_view);
 
                 let mut main_encoder = device.create_command_encoder(&Default::default());
@@ -1916,7 +2012,9 @@ impl GpuProcessor {
                 let crop_x_start = x_start - input_x_start;
                 let crop_y_start = y_start - input_y_start;
 
-                if let Some(display_textures) = &display_textures {
+                if let Some(destination) =
+                    intermediate.or_else(|| display_textures.as_ref().map(|d| &d.working_texture))
+                {
                     main_encoder.copy_texture_to_texture(
                         wgpu::TexelCopyTextureInfo {
                             texture: output_tile_texture,
@@ -1929,7 +2027,7 @@ impl GpuProcessor {
                             aspect: wgpu::TextureAspect::All,
                         },
                         wgpu::TexelCopyTextureInfo {
-                            texture: &display_textures.working_texture,
+                            texture: destination,
                             mip_level: 0,
                             origin: wgpu::Origin3d {
                                 x: x_start,
@@ -1948,7 +2046,7 @@ impl GpuProcessor {
 
                 queue.submit(Some(main_encoder.finish()));
 
-                if !output_to_display {
+                if !output_to_display && intermediate.is_none() {
                     let processed_tile_data = read_texture_data_roi(
                         device,
                         queue,

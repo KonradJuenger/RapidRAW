@@ -816,6 +816,12 @@ pub fn upload_image(context: &GpuContext, image: &DynamicImage) -> Slot {
 }
 
 impl<'a> ComputeEncoder<'a> {
+    pub(super) fn submit_pending(&mut self) {
+        let next = self.device.create_command_encoder(&Default::default());
+        let commands = std::mem::replace(&mut self.encoder, next);
+        self.queue.submit(Some(commands.finish()));
+    }
+
     pub fn texture(
         &self,
         label: &'static str,
